@@ -108,7 +108,17 @@ A mensagem pública de punição fica só no `canal_punicoes`. A confirmação d
 
 ---
 
-## 5. Checklist rápido de validação
+## 5. Perfil em Imagem e Badges
+
+- `/perfil [membro]` — gera e envia o card visual em PNG do membro com patente atual (`Imperador`, `Imperatriz`, `Regente`, `Fundadores`, `Conselheiro`, `Mensageiro`, `Shogun`, `Samurai`, `Aprendiz`, `Recrutados`, `Aliados`), datas de entrada/criação, bio e badges.
+- `/editar-perfil` — abre um formulário para o próprio membro personalizar **bio**, **cor de destaque (hex)** e **URL de banner**.
+- `/badges [membro]` — lista todas as badges/conquistas do membro.
+- `/dar-badge <membro> <nome>` *(staff)* — concede uma badge ao membro (até 12 por membro) e registra no `canal_logs`.
+- `/remover-badge <membro> <nome>` *(staff)* — remove uma badge (com autocomplete) e registra no `canal_logs`.
+
+---
+
+## 6. Checklist rápido de validação
 
 - [ ] `/configurar` executado e todos os canais/cargos exibidos corretamente.
 - [ ] `/setup-regras` enviado no canal de regras.

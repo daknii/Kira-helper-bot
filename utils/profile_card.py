@@ -1,0 +1,508 @@
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable
+
+import aiohttp
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+CARD_WIDTH = 900
+CARD_HEIGHT = 420
+BANNER_HEIGHT = 140
+AVATAR_SIZE = 124
+CARD_RADIUS = 24
+
+BG_COLOR = (24, 25, 28, 255)
+SURFACE_COLOR = (35, 37, 42, 255)
+BORDER_COLOR = (52, 55, 64, 255)
+TEXT_PRIMARY = (242, 243, 245, 255)
+TEXT_SECONDARY = (181, 186, 193, 255)
+TEXT_MUTED = (128, 132, 142, 255)
+
+ALLOWED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+
+FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+
+REGULAR_FONT_CANDIDATES = [
+    FONTS_DIR / "Inter-Regular.ttf",
+    FONTS_DIR / "regular.ttf",
+    Path("C:/Windows/Fonts/segoeui.ttf"),
+    Path("C:/Windows/Fonts/arial.ttf"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+]
+
+BOLD_FONT_CANDIDATES = [
+    FONTS_DIR / "Inter-Bold.ttf",
+    FONTS_DIR / "bold.ttf",
+    Path("C:/Windows/Fonts/segoeuib.ttf"),
+    Path("C:/Windows/Fonts/arialbd.ttf"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+]
+
+
+@dataclass(slots=True)
+class ProfileCardData:
+    display_name: str
+    username: str
+    rank_name: str
+    rank_category: str
+    joined_at: str
+    created_at: str
+    bio: str
+    accent_hex: str
+    badges: list[str] = field(default_factory=list)
+    avatar_bytes: bytes | None = None
+    banner_bytes: bytes | None = None
+
+
+def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int] = (180, 188, 200)) -> tuple[int, int, int]:
+    cleaned = hex_color.strip().lstrip("#")
+    if len(cleaned) != 6:
+        return fallback
+    try:
+        return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16))
+    except ValueError:
+        return fallback
+
+
+def _ensure_readable_accent(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Garante contraste mínimo contra o fundo escuro do card."""
+    r, g, b = rgb
+    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if luminance < 75:
+        factor = 0.45
+        r = int(r + (255 - r) * factor)
+        g = int(g + (255 - g) * factor)
+        b = int(b + (255 - b) * factor)
+    return (r, g, b)
+
+
+def _blend(c1: tuple[int, int, int], c2: tuple[int, int, int], alpha: float) -> tuple[int, int, int, int]:
+    r = int(c1[0] * (1 - alpha) + c2[0] * alpha)
+    g = int(c1[1] * (1 - alpha) + c2[1] * alpha)
+    b = int(c1[2] * (1 - alpha) + c2[2] * alpha)
+    return (r, g, b, 255)
+
+
+def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = BOLD_FONT_CANDIDATES if bold else REGULAR_FONT_CANDIDATES
+    for path in candidates:
+        if path.exists():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> float:
+    bbox = draw.textbbox((0, 0), text, font=font)
+    return float(bbox[2] - bbox[0])
+
+
+def _truncate_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: float,
+) -> str:
+    if _text_width(draw, text, font) <= max_width:
+        return text
+    ellipsis = "..."
+    trimmed = text
+    while trimmed and _text_width(draw, trimmed + ellipsis, font) > max_width:
+        trimmed = trimmed[:-1]
+    return (trimmed.rstrip() + ellipsis) if trimmed else ellipsis
+
+
+def _wrap_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: float,
+    max_lines: int = 2,
+) -> list[str]:
+    cleaned = " ".join(text.replace("\r", " ").replace("\n", " ").split())
+    if not cleaned:
+        return []
+
+    words = cleaned.split(" ")
+    lines: list[str] = []
+    current = ""
+
+    for idx, word in enumerate(words):
+        candidate = f"{current} {word}".strip() if current else word
+        if _text_width(draw, candidate, font) <= max_width:
+            current = candidate
+            continue
+
+        if current:
+            lines.append(current)
+            current = word
+        else:
+            lines.append(_truncate_text(draw, word, font, max_width))
+            current = ""
+
+        if len(lines) == max_lines - 1:
+            remaining = " ".join([current, *words[idx + 1 :]]).strip()
+            lines.append(_truncate_text(draw, remaining, font, max_width))
+            return lines
+
+    if current and len(lines) < max_lines:
+        lines.append(_truncate_text(draw, current, font, max_width))
+
+    return lines
+
+
+def _draw_diamond(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    radius: float,
+    fill: tuple[int, int, int, int],
+) -> None:
+    points = [
+        (cx, cy - radius),
+        (cx + radius, cy),
+        (cx, cy + radius),
+        (cx - radius, cy),
+    ]
+    draw.polygon(points, fill=fill)
+
+
+def _create_default_banner(accent_rgb: tuple[int, int, int]) -> Image.Image:
+    banner = Image.new("RGBA", (CARD_WIDTH, BANNER_HEIGHT), BG_COLOR)
+    draw = ImageDraw.Draw(banner)
+
+    top_color = _blend((24, 25, 28), accent_rgb, 0.24)
+    bottom_color = (24, 25, 28, 255)
+    for y in range(BANNER_HEIGHT):
+        t = y / max(BANNER_HEIGHT - 1, 1)
+        row_color = _blend(top_color[:3], bottom_color[:3], t)
+        draw.line([(0, y), (CARD_WIDTH, y)], fill=row_color)
+
+    # Linhas geométricas discretas no canto direito (em camada RGBA separada para alpha_composite)
+    overlay = Image.new("RGBA", (CARD_WIDTH, BANNER_HEIGHT), (0, 0, 0, 0))
+    ov_draw = ImageDraw.Draw(overlay)
+    accent_subtle = (*accent_rgb, 48)
+    accent_faint = (*accent_rgb, 22)
+    ov_draw.polygon(
+        [(620, 0), (900, 0), (900, BANNER_HEIGHT), (540, BANNER_HEIGHT)],
+        fill=accent_faint,
+    )
+    ov_draw.line([(540, BANNER_HEIGHT), (620, 0)], fill=accent_subtle, width=2)
+    ov_draw.line([(610, BANNER_HEIGHT), (690, 0)], fill=accent_subtle, width=1)
+    return Image.alpha_composite(banner, overlay)
+
+
+def _prepare_banner(banner_bytes: bytes | None, accent_rgb: tuple[int, int, int]) -> Image.Image:
+    if banner_bytes:
+        try:
+            with Image.open(io.BytesIO(banner_bytes)) as raw:
+                fitted = ImageOps.fit(
+                    raw.convert("RGBA"),
+                    (CARD_WIDTH, BANNER_HEIGHT),
+                    method=Image.Resampling.LANCZOS,
+                )
+            # Overlay escuro suave para manter contraste e integração com o corpo do card
+            overlay = Image.new("RGBA", (CARD_WIDTH, BANNER_HEIGHT), (0, 0, 0, 0))
+            ov_draw = ImageDraw.Draw(overlay)
+            for y in range(BANNER_HEIGHT):
+                t = y / max(BANNER_HEIGHT - 1, 1)
+                alpha = int(35 + (t**1.6) * 185)
+                ov_draw.line([(0, y), (CARD_WIDTH, y)], fill=(24, 25, 28, alpha))
+            return Image.alpha_composite(fitted, overlay)
+        except Exception:
+            pass
+    return _create_default_banner(accent_rgb)
+
+
+def _prepare_circular_avatar(
+    avatar_bytes: bytes | None,
+    display_name: str,
+    accent_rgb: tuple[int, int, int],
+) -> Image.Image:
+    scale = 2
+    size_hi = AVATAR_SIZE * scale
+    ring_pad = 6 * scale
+    outer_pad = 12 * scale
+    total_hi = size_hi + outer_pad * 2
+
+    canvas = Image.new("RGBA", (total_hi, total_hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    # Aro externo escuro (recorte contra o banner)
+    draw.ellipse((0, 0, total_hi - 1, total_hi - 1), fill=BG_COLOR)
+    # Aro fino na cor de destaque
+    ring_start = outer_pad - ring_pad
+    ring_end = total_hi - 1 - (outer_pad - ring_pad)
+    draw.ellipse((ring_start, ring_start, ring_end, ring_end), fill=(*accent_rgb, 255))
+
+    avatar_img: Image.Image | None = None
+    if avatar_bytes:
+        try:
+            with Image.open(io.BytesIO(avatar_bytes)) as raw:
+                avatar_img = ImageOps.fit(
+                    raw.convert("RGBA"),
+                    (size_hi, size_hi),
+                    method=Image.Resampling.LANCZOS,
+                )
+        except Exception:
+            avatar_img = None
+
+    if avatar_img is None:
+        avatar_img = Image.new("RGBA", (size_hi, size_hi), SURFACE_COLOR)
+        fb_draw = ImageDraw.Draw(avatar_img)
+        initial = (display_name.strip()[:1] or "?").upper()
+        fb_font = _load_font(84, bold=True)
+        bbox = fb_draw.textbbox((0, 0), initial, font=fb_font)
+        tw = bbox[2] - bbox[0]
+        th = bbox[3] - bbox[1]
+        fb_draw.text(
+            ((size_hi - tw) / 2 - bbox[0], (size_hi - th) / 2 - bbox[1]),
+            initial,
+            font=fb_font,
+            fill=TEXT_PRIMARY,
+        )
+
+    mask = Image.new("L", (size_hi, size_hi), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size_hi - 1, size_hi - 1), fill=255)
+    canvas.paste(avatar_img, (outer_pad, outer_pad), mask)
+
+    final_size = AVATAR_SIZE + 12
+    return canvas.resize((final_size, final_size), Image.Resampling.LANCZOS)
+
+
+def _apply_rounded_corners(image: Image.Image, radius: int) -> Image.Image:
+    scale = 2
+    w, h = image.size
+    mask_hi = Image.new("L", (w * scale, h * scale), 0)
+    ImageDraw.Draw(mask_hi).rounded_rectangle(
+        (0, 0, w * scale - 1, h * scale - 1),
+        radius=radius * scale,
+        fill=255,
+    )
+    mask = mask_hi.resize((w, h), Image.Resampling.LANCZOS)
+    result = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    result.paste(image, (0, 0), mask)
+    return result
+
+
+async def fetch_image_bytes(
+    session: aiohttp.ClientSession,
+    url: str | None,
+    *,
+    max_bytes: int = MAX_IMAGE_BYTES,
+) -> bytes | None:
+    """Baixa uma imagem de forma segura com timeout curto e limite de tamanho."""
+    if not url or not (url.startswith("http://") or url.startswith("https://")):
+        return None
+    try:
+        timeout = aiohttp.ClientTimeout(total=5)
+        async with session.get(url, timeout=timeout, allow_redirects=True) as resp:
+            if resp.status != 200:
+                return None
+            content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if content_type and content_type not in ALLOWED_CONTENT_TYPES:
+                return None
+            content_length = resp.headers.get("Content-Length")
+            if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+                return None
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.content.iter_chunked(65536):
+                total += len(chunk)
+                if total > max_bytes:
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except Exception:
+        return None
+
+
+def render_profile_card(data: ProfileCardData) -> io.BytesIO:
+    """Renderiza o card de perfil em PNG (900x420) com estética minimalista escura."""
+    accent_rgb = _ensure_readable_accent(_hex_to_rgb(data.accent_hex))
+    accent_rgba = (*accent_rgb, 255)
+
+    card = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), BG_COLOR)
+    banner = _prepare_banner(data.banner_bytes, accent_rgb)
+    card.paste(banner, (0, 0))
+
+    draw = ImageDraw.Draw(card)
+
+    # Linha divisória sutil abaixo do banner
+    draw.rectangle((0, BANNER_HEIGHT - 2, CARD_WIDTH, BANNER_HEIGHT), fill=(*accent_rgb, 140))
+
+    # Avatar circular sobreposto ao banner
+    avatar_widget = _prepare_circular_avatar(data.avatar_bytes, data.display_name, accent_rgb)
+    avatar_x = 36
+    avatar_y = 70
+    card.alpha_composite(avatar_widget, (avatar_x, avatar_y))
+
+    # Fontes
+    font_name = _load_font(28, bold=True)
+    font_user = _load_font(15, bold=False)
+    font_pill = _load_font(13, bold=True)
+    font_label = _load_font(11, bold=True)
+    font_value = _load_font(16, bold=True)
+    font_bio = _load_font(14, bold=False)
+    font_badge = _load_font(13, bold=False)
+
+    # Cabeçalho (à direita do avatar)
+    header_x = 192
+    header_right = CARD_WIDTH - 36
+
+    # Pill da patente (alinhada à direita no topo do cabeçalho)
+    pill_text = data.rank_name.upper()
+    pill_text_w = _text_width(draw, pill_text, font_pill)
+    pill_w = int(pill_text_w + 38)
+    pill_h = 28
+    pill_x = header_right - pill_w
+    pill_y = 152
+
+    pill_bg = _blend(SURFACE_COLOR[:3], accent_rgb, 0.22)
+    draw.rounded_rectangle(
+        (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
+        radius=14,
+        fill=pill_bg,
+        outline=(*accent_rgb, 200),
+        width=1,
+    )
+    _draw_diamond(draw, pill_x + 15, pill_y + pill_h / 2, 4.5, accent_rgba)
+    draw.text((pill_x + 26, pill_y + 6), pill_text, font=font_pill, fill=TEXT_PRIMARY)
+
+    # Nome de exibição (truncado para não encostar na pill)
+    max_name_w = max(140.0, pill_x - header_x - 16)
+    display_name = _truncate_text(draw, data.display_name, font_name, max_name_w)
+    draw.text((header_x, 148), display_name, font=font_name, fill=TEXT_PRIMARY)
+
+    # Subtítulo: @username · categoria da patente
+    subtitle = f"@{data.username}"
+    if data.rank_category:
+        subtitle = f"{subtitle}  ·  {data.rank_category.lower()}"
+    subtitle = _truncate_text(draw, subtitle, font_user, header_right - header_x)
+    draw.text((header_x, 184), subtitle, font=font_user, fill=TEXT_MUTED)
+
+    # Faixa de 3 blocos informativos
+    stats_y = 222
+    stats_h = 54
+    gap = 12
+    total_w = CARD_WIDTH - 72
+    box_w = (total_w - gap * 2) // 3
+    stats_items = [
+        ("PATENTE", data.rank_name),
+        ("NO SERVIDOR", data.joined_at),
+        ("CONTA CRIADA", data.created_at),
+    ]
+
+    for idx, (label, value) in enumerate(stats_items):
+        bx = 36 + idx * (box_w + gap)
+        draw.rounded_rectangle(
+            (bx, stats_y, bx + box_w, stats_y + stats_h),
+            radius=12,
+            fill=SURFACE_COLOR,
+            outline=BORDER_COLOR,
+            width=1,
+        )
+        draw.text((bx + 14, stats_y + 9), label, font=font_label, fill=TEXT_MUTED)
+        val_text = _truncate_text(draw, value, font_value, box_w - 28)
+        draw.text((bx + 14, stats_y + 26), val_text, font=font_value, fill=TEXT_PRIMARY)
+
+    # Bloco de Bio ("SOBRE MIM")
+    bio_y = 288
+    bio_h = 64
+    draw.rounded_rectangle(
+        (36, bio_y, CARD_WIDTH - 36, bio_y + bio_h),
+        radius=12,
+        fill=SURFACE_COLOR,
+        outline=BORDER_COLOR,
+        width=1,
+    )
+    # Barra lateral de destaque dentro do bloco de bio
+    draw.rounded_rectangle(
+        (44, bio_y + 10, 48, bio_y + bio_h - 10),
+        radius=2,
+        fill=accent_rgba,
+    )
+    draw.text((58, bio_y + 8), "SOBRE MIM", font=font_label, fill=TEXT_MUTED)
+
+    bio_max_w = CARD_WIDTH - 36 - 58 - 14
+    if data.bio.strip():
+        bio_lines = _wrap_text(draw, data.bio, font_bio, bio_max_w, max_lines=2)
+        for line_idx, line in enumerate(bio_lines):
+            draw.text((58, bio_y + 24 + line_idx * 18), line, font=font_bio, fill=TEXT_SECONDARY)
+    else:
+        draw.text(
+            (58, bio_y + 29),
+            "nenhuma bio definida  ·  use /editar-perfil para personalizar",
+            font=font_bio,
+            fill=TEXT_MUTED,
+        )
+
+    # Rodapé: Conquistas / Badges
+    badges_y = 366
+    badge_h = 28
+    cursor_x = 36
+    max_x = CARD_WIDTH - 36
+
+    if not data.badges:
+        draw.text((cursor_x, badges_y + 6), "sem conquistas ainda", font=font_badge, fill=TEXT_MUTED)
+    else:
+        remaining = len(data.badges)
+        for idx, badge_name in enumerate(data.badges):
+            label = badge_name.strip().lower()
+            if not label:
+                remaining -= 1
+                continue
+
+            tw = _text_width(draw, label, font_badge)
+            bw = int(tw + 30)
+
+            # Reserva espaço para o indicador "+N" se houver mais badges depois desta
+            reserve = 48 if idx < len(data.badges) - 1 else 0
+            if cursor_x + bw + reserve > max_x:
+                overflow_text = f"+{remaining}"
+                ow = int(_text_width(draw, overflow_text, font_badge) + 20)
+                draw.rounded_rectangle(
+                    (cursor_x, badges_y, cursor_x + ow, badges_y + badge_h),
+                    radius=10,
+                    fill=SURFACE_COLOR,
+                    outline=BORDER_COLOR,
+                    width=1,
+                )
+                draw.text((cursor_x + 10, badges_y + 6), overflow_text, font=font_badge, fill=TEXT_MUTED)
+                break
+
+            badge_bg = _blend(SURFACE_COLOR[:3], accent_rgb, 0.14)
+            badge_border = _blend(BORDER_COLOR[:3], accent_rgb, 0.45)
+            draw.rounded_rectangle(
+                (cursor_x, badges_y, cursor_x + bw, badges_y + badge_h),
+                radius=10,
+                fill=badge_bg,
+                outline=badge_border,
+                width=1,
+            )
+            _draw_diamond(draw, cursor_x + 12, badges_y + badge_h / 2, 3.5, accent_rgba)
+            draw.text((cursor_x + 21, badges_y + 6), label, font=font_badge, fill=TEXT_PRIMARY)
+            cursor_x += bw + 8
+            remaining -= 1
+
+    # Borda externa sutil + cantos arredondados
+    draw.rounded_rectangle(
+        (0, 0, CARD_WIDTH - 1, CARD_HEIGHT - 1),
+        radius=CARD_RADIUS,
+        outline=BORDER_COLOR,
+        width=1,
+    )
+    final_card = _apply_rounded_corners(card, CARD_RADIUS)
+
+    buffer = io.BytesIO()
+    final_card.save(buffer, format="PNG", optimize=True)
+    buffer.seek(0)
+    return buffer

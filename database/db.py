@@ -62,6 +62,26 @@ class Database:
                 cargo_aprendiz INTEGER,
                 cargo_samurai INTEGER
             );
+
+            CREATE TABLE IF NOT EXISTS user_profiles (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                bio TEXT DEFAULT '',
+                accent_color TEXT DEFAULT '',
+                banner_url TEXT DEFAULT '',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS user_badges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                granted_by INTEGER NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(guild_id, user_id, name)
+            );
             """
         )
 
@@ -400,6 +420,113 @@ class Database:
         )
         await self.conn.commit()
         return row
+
+    async def get_user_profile(
+        self, guild_id: int, user_id: int
+    ) -> aiosqlite.Row | None:
+        """Retorna as personalizações de perfil de um membro no servidor."""
+        assert self.conn is not None
+        async with self.conn.execute(
+            """
+            SELECT guild_id, user_id, bio, accent_color, banner_url, updated_at
+            FROM user_profiles
+            WHERE guild_id = ? AND user_id = ?
+            """,
+            (guild_id, user_id),
+        ) as cursor:
+            return await cursor.fetchone()
+
+    async def upsert_user_profile(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        bio: str,
+        accent_color: str,
+        banner_url: str,
+    ) -> aiosqlite.Row:
+        """Cria ou atualiza o perfil personalizado de um membro."""
+        assert self.conn is not None
+        await self.conn.execute(
+            """
+            INSERT INTO user_profiles (
+                guild_id, user_id, bio, accent_color, banner_url, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(guild_id, user_id) DO UPDATE SET
+                bio = excluded.bio,
+                accent_color = excluded.accent_color,
+                banner_url = excluded.banner_url,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (guild_id, user_id, bio, accent_color, banner_url),
+        )
+        await self.conn.commit()
+        row = await self.get_user_profile(guild_id, user_id)
+        assert row is not None
+        return row
+
+    async def get_user_badges(
+        self, guild_id: int, user_id: int
+    ) -> list[aiosqlite.Row]:
+        """Retorna todas as badges/conquistas de um membro no servidor."""
+        assert self.conn is not None
+        async with self.conn.execute(
+            """
+            SELECT id, guild_id, user_id, name, granted_by, created_at
+            FROM user_badges
+            WHERE guild_id = ? AND user_id = ?
+            ORDER BY id ASC
+            """,
+            (guild_id, user_id),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return list(rows)
+
+    async def add_user_badge(
+        self,
+        guild_id: int,
+        user_id: int,
+        name: str,
+        granted_by: int,
+    ) -> tuple[bool, int]:
+        """Adiciona uma badge ao membro e retorna (criada, total_badges)."""
+        assert self.conn is not None
+        normalized = " ".join(name.strip().lower().split())
+        cursor = await self.conn.execute(
+            """
+            INSERT OR IGNORE INTO user_badges (guild_id, user_id, name, granted_by)
+            VALUES (?, ?, ?, ?)
+            """,
+            (guild_id, user_id, normalized, granted_by),
+        )
+        created = cursor.rowcount > 0
+        await self.conn.commit()
+
+        async with self.conn.execute(
+            "SELECT COUNT(*) FROM user_badges WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id),
+        ) as count_cursor:
+            row = await count_cursor.fetchone()
+            total = int(row[0]) if row else 0
+
+        return created, total
+
+    async def remove_user_badge(
+        self, guild_id: int, user_id: int, name: str
+    ) -> bool:
+        """Remove uma badge específica de um membro pelo nome (case-insensitive)."""
+        assert self.conn is not None
+        normalized = " ".join(name.strip().lower().split())
+        cursor = await self.conn.execute(
+            """
+            DELETE FROM user_badges
+            WHERE guild_id = ? AND user_id = ? AND name = ?
+            """,
+            (guild_id, user_id, normalized),
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
 
     async def close(self) -> None:
         """Fecha a conexão com o banco de dados."""
