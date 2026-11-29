@@ -261,6 +261,92 @@ class Setup(commands.Cog):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
+        name="configurar-patentes",
+        description="vincula cada patente do /perfil ao cargo exato do servidor.",
+    )
+    @app_commands.describe(
+        imperador="cargo de Imperador",
+        imperatriz="cargo de Imperatriz",
+        regente="cargo de Regente",
+        fundadores="cargo de Fundadores",
+        conselheiro="cargo de Conselheiro",
+        mensageiro="cargo de Mensageiro",
+        shogun="cargo de Shogun",
+        samurai="cargo de Samurai",
+        aprendiz="cargo de Aprendiz",
+        recrutados="cargo de Recrutados",
+        aliados="cargo de Aliados",
+    )
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    async def configurar_patentes(
+        self,
+        interaction: discord.Interaction,
+        imperador: discord.Role | None = None,
+        imperatriz: discord.Role | None = None,
+        regente: discord.Role | None = None,
+        fundadores: discord.Role | None = None,
+        conselheiro: discord.Role | None = None,
+        mensageiro: discord.Role | None = None,
+        shogun: discord.Role | None = None,
+        samurai: discord.Role | None = None,
+        aprendiz: discord.Role | None = None,
+        recrutados: discord.Role | None = None,
+        aliados: discord.Role | None = None,
+    ) -> None:
+        assert interaction.guild is not None
+
+        rank_params: list[tuple[str, str, discord.Role | None]] = [
+            ("imperador", "Imperador", imperador),
+            ("imperatriz", "Imperatriz", imperatriz),
+            ("regente", "Regente", regente),
+            ("fundadores", "Fundadores", fundadores),
+            ("conselheiro", "Conselheiro", conselheiro),
+            ("mensageiro", "Mensageiro", mensageiro),
+            ("shogun", "Shogun", shogun),
+            ("samurai", "Samurai", samurai),
+            ("aprendiz", "Aprendiz", aprendiz),
+            ("recrutados", "Recrutados", recrutados),
+            ("aliados", "Aliados", aliados),
+        ]
+
+        updates: dict[str, int] = {}
+        for key, _, role in rank_params:
+            if role is None:
+                continue
+            if role.is_default():
+                await interaction.response.send_message(
+                    embed=discord.Embed(
+                        description="o cargo @everyone não pode ser usado como patente.",
+                        color=DEFAULT_COLOR,
+                    ),
+                    ephemeral=True,
+                )
+                return
+            updates[key] = role.id
+
+        if updates:
+            saved = await self.bot.db.upsert_rank_roles(interaction.guild.id, updates)
+            title = "patentes configuradas"
+        else:
+            saved = await self.bot.db.get_rank_roles(interaction.guild.id)
+            title = "patentes atuais"
+
+        lines = []
+        for key, label, _ in rank_params:
+            role_id = saved.get(key)
+            value = f"<@&{role_id}>" if role_id else "automático pelo nome"
+            lines.append(f"{label.lower()} · {value}")
+
+        embed = discord.Embed(
+            title=title,
+            description="\n".join(lines),
+            color=DEFAULT_COLOR,
+        )
+        embed.set_footer(text=interaction.guild.name.lower())
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(
         name="add-staff",
         description="adiciona um cargo à lista de cargos de staff do servidor.",
     )

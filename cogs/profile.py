@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -10,6 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from database.db import Database
 from utils.profile_card import ProfileCardData, fetch_image_bytes, render_profile_card
 
 if TYPE_CHECKING:
@@ -47,19 +49,33 @@ def _normalize_hex(value: str | None) -> str | None:
     return f"#{match.group(1).upper()}"
 
 
+def _normalize_role_name(name: str) -> str:
+    """Normaliza nomes de cargos (inclusive fontes Unicode estilizadas como 𝐑𝐞𝐠𝐞𝐧𝐭𝐞)."""
+    decomposed = unicodedata.normalize("NFKD", name)
+    without_accents = "".join(
+        ch for ch in decomposed if not unicodedata.combining(ch)
+    )
+    cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", without_accents)
+    return " ".join(cleaned.lower().split())
+
+
 def _resolve_member_rank(
     member: discord.Member,
     config: object | None,
 ) -> tuple[str, str, str]:
     """Resolve (nome_patente, categoria, cor_hex_padrao) do membro segundo a hierarquia."""
-    member_role_ids = {role.id for role in member.roles}
-    roles_by_lower: dict[str, discord.Role] = {
-        role.name.strip().lower(): role
-        for role in member.roles
-        if not role.is_default()
+    member_roles_by_id: dict[int, discord.Role] = {
+        role.id: role for role in member.roles if not role.is_default()
     }
+    roles_by_norm: dict[str, discord.Role] = {}
+    for role in member.roles:
+        if role.is_default():
+            continue
+        norm = _normalize_role_name(role.name)
+        if norm and norm not in roles_by_norm:
+            roles_by_norm[norm] = role
 
-    # IDs configurados via /setup-divisoes (caso o cargo tenha nome diferente)
+    # IDs configurados via /configurar-patentes e /setup-divisoes
     config_role_map: dict[str, int | None] = {}
     if config is not None:
         config_role_map = {
@@ -67,12 +83,19 @@ def _resolve_member_rank(
             "aprendiz": config["cargo_aprendiz"],  # type: ignore[index]
             "recrutados": config["cargo_recrutados"],  # type: ignore[index]
         }
+        custom_ranks = Database.parse_rank_roles(config["rank_role_ids"])  # type: ignore[index]
+        for rank_key, role_id in custom_ranks.items():
+            config_role_map[rank_key] = role_id
 
     for key, display_name, category, default_hex in RANK_HIERARCHY:
-        matched_role = roles_by_lower.get(key)
+        matched_role: discord.Role | None = None
+
         cfg_id = config_role_map.get(key)
-        if matched_role is None and cfg_id and cfg_id in member_role_ids:
-            matched_role = member.guild.get_role(cfg_id)
+        if cfg_id and cfg_id in member_roles_by_id:
+            matched_role = member_roles_by_id[cfg_id]
+
+        if matched_role is None:
+            matched_role = roles_by_norm.get(key)
 
         if matched_role is not None:
             role_hex = (

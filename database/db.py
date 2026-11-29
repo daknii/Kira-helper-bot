@@ -33,6 +33,28 @@ class Database:
                 result.append(role_id)
         return result
 
+    @staticmethod
+    def parse_rank_roles(raw: str | None) -> dict[str, int]:
+        """Converte a coluna JSON rank_role_ids em um dicionário {chave_patente: role_id}."""
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        result: dict[str, int] = {}
+        for key, value in data.items():
+            if not isinstance(key, str):
+                continue
+            try:
+                role_id = int(value)
+            except (TypeError, ValueError):
+                continue
+            result[key.strip().lower()] = role_id
+        return result
+
     async def init_db(self) -> None:
         """Abre a conexão com o SQLite e cria as tabelas necessárias."""
         self.conn = await aiosqlite.connect(self.db_path)
@@ -60,7 +82,8 @@ class Database:
                 canal_armadilha INTEGER,
                 cargo_recrutados INTEGER,
                 cargo_aprendiz INTEGER,
-                cargo_samurai INTEGER
+                cargo_samurai INTEGER,
+                rank_role_ids TEXT DEFAULT '{}'
             );
 
             CREATE TABLE IF NOT EXISTS user_profiles (
@@ -156,7 +179,8 @@ class Database:
                     canal_armadilha INTEGER,
                     cargo_recrutados INTEGER,
                     cargo_aprendiz INTEGER,
-                    cargo_samurai INTEGER
+                    cargo_samurai INTEGER,
+                    rank_role_ids TEXT DEFAULT '{{}}'
                 );
                 INSERT INTO guild_config_new (
                     guild_id,
@@ -185,6 +209,7 @@ class Database:
                 "cargo_recrutados": "INTEGER",
                 "cargo_aprendiz": "INTEGER",
                 "cargo_samurai": "INTEGER",
+                "rank_role_ids": "TEXT DEFAULT '{}'",
             }
             for col, col_type in expected_columns.items():
                 if col not in existing_columns:
@@ -215,7 +240,8 @@ class Database:
                 canal_armadilha,
                 cargo_recrutados,
                 cargo_aprendiz,
-                cargo_samurai
+                cargo_samurai,
+                rank_role_ids
             FROM guild_config
             WHERE guild_id = ?
             """,
@@ -329,6 +355,37 @@ class Database:
         row = await self.get_guild_config(guild_id)
         assert row is not None
         return row
+
+    async def get_rank_roles(self, guild_id: int) -> dict[str, int]:
+        """Retorna o mapa {chave_patente: role_id} configurado para o servidor."""
+        config = await self.get_guild_config(guild_id)
+        if not config:
+            return {}
+        return self.parse_rank_roles(config["rank_role_ids"])
+
+    async def upsert_rank_roles(
+        self,
+        guild_id: int,
+        updates: dict[str, int],
+    ) -> dict[str, int]:
+        """Atualiza parcialmente o mapa de cargos de patentes do servidor."""
+        assert self.conn is not None
+        current = await self.get_rank_roles(guild_id)
+        for key, role_id in updates.items():
+            current[key.strip().lower()] = int(role_id)
+
+        serialized = json.dumps(current)
+        await self.conn.execute(
+            """
+            INSERT INTO guild_config (guild_id, rank_role_ids)
+            VALUES (?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET
+                rank_role_ids = excluded.rank_role_ids
+            """,
+            (guild_id, serialized),
+        )
+        await self.conn.commit()
+        return current
 
     async def get_staff_roles(self, guild_id: int) -> list[int]:
         """Retorna a lista de IDs de cargos de staff configurados para o servidor."""
