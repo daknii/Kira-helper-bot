@@ -9,7 +9,7 @@ import aiohttp
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 CARD_WIDTH = 900
-CARD_HEIGHT = 420
+CARD_HEIGHT = 470
 BANNER_HEIGHT = 140
 AVATAR_SIZE = 124
 CARD_RADIUS = 24
@@ -58,6 +58,10 @@ class ProfileCardData:
     badges: list[str] = field(default_factory=list)
     avatar_bytes: bytes | None = None
     banner_bytes: bytes | None = None
+    level: int = 0
+    xp: int = 0
+    xp_next: int = 100
+    rank_pos: int | None = None
 
 
 def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int] = (180, 188, 200)) -> tuple[int, int, int]:
@@ -437,8 +441,43 @@ def render_profile_card(data: ProfileCardData) -> io.BytesIO:
             fill=TEXT_MUTED,
         )
 
+    # Bloco de Progresso de XP / Nível
+    xp_y = 364
+    xp_h = 44
+    draw.rounded_rectangle(
+        (36, xp_y, CARD_WIDTH - 36, xp_y + xp_h),
+        radius=12,
+        fill=SURFACE_COLOR,
+        outline=BORDER_COLOR,
+        width=1,
+    )
+    rank_suffix = f"  ·  #{data.rank_pos}" if data.rank_pos is not None else ""
+    left_xp_label = f"NÍVEL {data.level}{rank_suffix}"
+    right_xp_label = f"{data.xp} / {max(1, data.xp_next)} XP"
+    draw.text((50, xp_y + 8), left_xp_label, font=font_label, fill=TEXT_PRIMARY)
+    right_w = _text_width(draw, right_xp_label, font_label)
+    draw.text((CARD_WIDTH - 50 - right_w, xp_y + 8), right_xp_label, font=font_label, fill=TEXT_MUTED)
+
+    bar_x1 = 50
+    bar_x2 = CARD_WIDTH - 50
+    bar_y1 = xp_y + 27
+    bar_y2 = xp_y + 35
+    draw.rounded_rectangle(
+        (bar_x1, bar_y1, bar_x2, bar_y2),
+        radius=4,
+        fill=(255, 255, 255, 22),
+    )
+    ratio = min(1.0, max(0.0, data.xp / max(1, data.xp_next)))
+    fill_w = int((bar_x2 - bar_x1) * ratio)
+    if fill_w >= 6:
+        draw.rounded_rectangle(
+            (bar_x1, bar_y1, bar_x1 + fill_w, bar_y2),
+            radius=4,
+            fill=accent_rgba,
+        )
+
     # Rodapé: Conquistas / Badges
-    badges_y = 366
+    badges_y = 422
     badge_h = 28
     cursor_x = 36
     max_x = CARD_WIDTH - 36

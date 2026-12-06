@@ -160,6 +160,7 @@ class Setup(commands.Cog):
         canal_saida="canal de avisos de saída",
         canal_punicoes="mural público de punições",
         canal_armadilha="canal armadilha (quem enviar mensagem é banido automaticamente)",
+        canal_levelup="canal de avisos quando membros sobem de nível",
     )
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
@@ -175,6 +176,7 @@ class Setup(commands.Cog):
         canal_saida: discord.TextChannel | None = None,
         canal_punicoes: discord.TextChannel | None = None,
         canal_armadilha: discord.TextChannel | None = None,
+        canal_levelup: discord.TextChannel | None = None,
     ) -> None:
         assert interaction.guild is not None
 
@@ -210,6 +212,7 @@ class Setup(commands.Cog):
                 canal_saida,
                 canal_punicoes,
                 canal_armadilha,
+                canal_levelup,
             )
         )
 
@@ -223,6 +226,7 @@ class Setup(commands.Cog):
                 canal_saida=canal_saida.id if canal_saida else None,
                 canal_punicoes=canal_punicoes.id if canal_punicoes else None,
                 canal_armadilha=canal_armadilha.id if canal_armadilha else None,
+                canal_levelup=canal_levelup.id if canal_levelup else None,
             )
             title = "configuração salva"
         else:
@@ -249,6 +253,7 @@ class Setup(commands.Cog):
             f"canal de saída · {fmt_channel(config['canal_saida'] if config else None)}",
             f"canal de punições · {fmt_channel(config['canal_punicoes'] if config else None)}",
             f"canal armadilha · {fmt_channel(config['canal_armadilha'] if config else None)}",
+            f"canal de level-up · {fmt_channel(config['canal_levelup'] if config else None)}",
         ]
 
         embed = discord.Embed(

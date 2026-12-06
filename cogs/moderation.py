@@ -230,6 +230,53 @@ class Moderation(commands.Cog):
             moderator=interaction.user,
         )
 
+        # Escalonamento automático: 3 warns = ban
+        config = await self.bot.db.get_guild_config(interaction.guild.id)
+        if config and config["warn_escalation_enabled"] and total_warns >= 3:
+            escalation_reason = (
+                f"escalonamento automático: atingiu {total_warns} advertências (último motivo: {motivo})"
+            )
+            try:
+                await membro.ban(reason=escalation_reason, delete_message_seconds=0)
+            except (discord.Forbidden, discord.HTTPException):
+                await interaction.followup.send(
+                    embed=self._error_embed(
+                        f"{membro.mention} atingiu `{total_warns}` warns, mas não foi possível aplicar o ban automático."
+                    ),
+                    ephemeral=True,
+                )
+            else:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="escalonamento automático · ban",
+                        description=(
+                            f"{membro.mention} atingiu `{total_warns}` advertências e foi **banido automaticamente**."
+                        ),
+                        color=DEFAULT_COLOR,
+                    ),
+                    ephemeral=True,
+                )
+                esc_log = discord.Embed(
+                    title="log · ban (escalonamento)",
+                    description="\n".join(
+                        [
+                            f"membro · `{membro}` (`{membro.id}`)",
+                            f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
+                            f"warns ativos · `{total_warns}`",
+                            f"motivo · {escalation_reason}",
+                        ]
+                    ),
+                    color=DEFAULT_COLOR,
+                )
+                await self._send_log(interaction.guild, esc_log)
+                await self._send_punishment(
+                    interaction.guild,
+                    target_text=f"`{membro}` (`{membro.id}`)",
+                    action="ban (escalonamento 3 warns)",
+                    reason=escalation_reason,
+                    moderator=interaction.guild.me or interaction.user,
+                )
+
     @app_commands.command(
         name="warns",
         description="lista todas as advertências registradas de um membro.",
@@ -656,6 +703,171 @@ class Moderation(commands.Cog):
                     f"canal · {channel.mention} (`{channel.id}`)",
                     f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
                     f"mensagens removidas · `{len(deleted)}`",
+                ]
+            ),
+            color=DEFAULT_COLOR,
+        )
+        await self._send_log(interaction.guild, log_embed)
+
+    @app_commands.command(
+        name="lock",
+        description="tranca um canal de texto impedindo que @everyone envie mensagens.",
+    )
+    @app_commands.describe(
+        canal="canal a ser trancado (padrão: canal atual)",
+        motivo="motivo do bloqueio (opcional)",
+    )
+    @app_commands.guild_only()
+    async def lock(
+        self,
+        interaction: discord.Interaction,
+        canal: discord.TextChannel | None = None,
+        motivo: app_commands.Range[str, 1, 300] = "sem motivo informado",
+    ) -> None:
+        assert interaction.guild is not None
+        if not await self._has_permission(interaction, "manage_channels"):
+            await interaction.response.send_message(
+                embed=self._error_embed("você não tem permissão para trancar canais."),
+                ephemeral=True,
+            )
+            return
+
+        target_channel = canal or interaction.channel
+        if not isinstance(target_channel, discord.TextChannel):
+            await interaction.response.send_message(
+                embed=self._error_embed("este comando só pode ser usado em canais de texto."),
+                ephemeral=True,
+            )
+            return
+
+        overwrite = target_channel.overwrites_for(interaction.guild.default_role)
+        if overwrite.send_messages is False:
+            await interaction.response.send_message(
+                embed=self._error_embed(f"{target_channel.mention} já está trancado."),
+                ephemeral=True,
+            )
+            return
+
+        overwrite.send_messages = False
+        try:
+            await target_channel.set_permissions(
+                interaction.guild.default_role,
+                overwrite=overwrite,
+                reason=f"{interaction.user}: {motivo}",
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            await interaction.response.send_message(
+                embed=self._error_embed("não tenho permissão para alterar este canal."),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                description=f"{target_channel.mention} trancado com sucesso.",
+                color=DEFAULT_COLOR,
+            ),
+            ephemeral=True,
+        )
+
+        try:
+            await target_channel.send(
+                embed=discord.Embed(
+                    title="canal trancado",
+                    description=f"motivo · {motivo}",
+                    color=DEFAULT_COLOR,
+                )
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+        log_embed = discord.Embed(
+            title="log · lock",
+            description="\n".join(
+                [
+                    f"canal · {target_channel.mention} (`{target_channel.id}`)",
+                    f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
+                    f"motivo · {motivo}",
+                ]
+            ),
+            color=DEFAULT_COLOR,
+        )
+        await self._send_log(interaction.guild, log_embed)
+
+    @app_commands.command(
+        name="unlock",
+        description="destranca um canal de texto previamente trancado.",
+    )
+    @app_commands.describe(canal="canal a ser destrancado (padrão: canal atual)")
+    @app_commands.guild_only()
+    async def unlock(
+        self,
+        interaction: discord.Interaction,
+        canal: discord.TextChannel | None = None,
+    ) -> None:
+        assert interaction.guild is not None
+        if not await self._has_permission(interaction, "manage_channels"):
+            await interaction.response.send_message(
+                embed=self._error_embed("você não tem permissão para destrancar canais."),
+                ephemeral=True,
+            )
+            return
+
+        target_channel = canal or interaction.channel
+        if not isinstance(target_channel, discord.TextChannel):
+            await interaction.response.send_message(
+                embed=self._error_embed("este comando só pode ser usado em canais de texto."),
+                ephemeral=True,
+            )
+            return
+
+        overwrite = target_channel.overwrites_for(interaction.guild.default_role)
+        if overwrite.send_messages is not False:
+            await interaction.response.send_message(
+                embed=self._error_embed(f"{target_channel.mention} não está trancado."),
+                ephemeral=True,
+            )
+            return
+
+        overwrite.send_messages = None
+        try:
+            await target_channel.set_permissions(
+                interaction.guild.default_role,
+                overwrite=overwrite,
+                reason=f"destrancado por {interaction.user}",
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            await interaction.response.send_message(
+                embed=self._error_embed("não tenho permissão para alterar este canal."),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                description=f"{target_channel.mention} destrancado com sucesso.",
+                color=DEFAULT_COLOR,
+            ),
+            ephemeral=True,
+        )
+
+        try:
+            await target_channel.send(
+                embed=discord.Embed(
+                    title="canal destrancado",
+                    description="o envio de mensagens foi liberado novamente.",
+                    color=DEFAULT_COLOR,
+                )
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+        log_embed = discord.Embed(
+            title="log · unlock",
+            description="\n".join(
+                [
+                    f"canal · {target_channel.mention} (`{target_channel.id}`)",
+                    f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
                 ]
             ),
             color=DEFAULT_COLOR,

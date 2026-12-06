@@ -1,0 +1,348 @@
+from __future__ import annotations
+
+import random
+import time
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+if TYPE_CHECKING:
+    from main import KiraBot
+
+DEFAULT_COLOR = 0x2B2D31
+XP_COOLDOWN_SECONDS = 60.0
+XP_MIN_GAIN = 15
+XP_MAX_GAIN = 25
+
+
+def xp_for_next_level(level: int) -> int:
+    """XP necessário para avançar do nível atual para o próximo."""
+    lvl = max(0, level)
+    return 5 * (lvl * lvl) + 50 * lvl + 100
+
+
+def apply_xp_gain(
+    current_xp: int, current_level: int, gain: int
+) -> tuple[int, int, int]:
+    """Aplica ganho de XP e retorna (novo_xp, novo_nivel, niveis_ganhos)."""
+    xp = max(0, current_xp) + max(0, gain)
+    level = max(0, current_level)
+    gained_levels = 0
+
+    while True:
+        needed = xp_for_next_level(level)
+        if xp < needed:
+            break
+        xp -= needed
+        level += 1
+        gained_levels += 1
+
+    return xp, level, gained_levels
+
+
+def _build_progress_bar(xp: int, xp_next: int, width: int = 12) -> str:
+    ratio = min(1.0, max(0.0, xp / max(1, xp_next)))
+    filled = round(ratio * width)
+    return "█" * filled + "░" * (width - filled)
+
+
+class Leveling(commands.Cog):
+    """Sistema minimalista de XP por mensagens, níveis e ranking."""
+
+    def __init__(self, bot: KiraBot) -> None:
+        self.bot = bot
+        self._cooldowns: dict[tuple[int, int], float] = {}
+
+    async def _is_staff(self, interaction: discord.Interaction) -> bool:
+        guild = interaction.guild
+        member = interaction.user
+        if guild is None or not isinstance(member, discord.Member):
+            return False
+        if member.guild_permissions.administrator or member.guild_permissions.manage_guild:
+            return True
+        staff_ids = await self.bot.db.get_staff_roles(guild.id)
+        return any(role.id in staff_ids for role in member.roles)
+
+    async def _notify_level_up(
+        self,
+        guild: discord.Guild,
+        member: discord.Member,
+        new_level: int,
+        config: object | None,
+    ) -> None:
+        if not config or not config["canal_levelup"]:  # type: ignore[index]
+            return
+
+        channel = guild.get_channel(config["canal_levelup"])  # type: ignore[index]
+        if not isinstance(channel, discord.TextChannel):
+            return
+
+        embed = discord.Embed(
+            title="subiu de nível",
+            description=(
+                f"{member.mention} alcançou o **nível {new_level}**.\n"
+                f"próximo nível · `{xp_for_next_level(new_level)} xp`"
+            ),
+            color=DEFAULT_COLOR,
+            timestamp=datetime.now(timezone.utc),
+        )
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.set_footer(text=guild.name.lower())
+
+        try:
+            await channel.send(embed=embed)
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if (
+            message.guild is None
+            or message.author.bot
+            or message.webhook_id is not None
+            or message.is_system()
+        ):
+            return
+
+        if not isinstance(message.author, discord.Member):
+            return
+
+        guild = message.guild
+        config = await self.bot.db.get_guild_config(guild.id)
+        if config and config["canal_armadilha"]:
+            trap_id = config["canal_armadilha"]
+            parent_id = getattr(message.channel, "parent_id", None)
+            if message.channel.id == trap_id or parent_id == trap_id:
+                return
+
+        key = (guild.id, message.author.id)
+        now = time.monotonic()
+        last_time = self._cooldowns.get(key, 0.0)
+        if now - last_time < XP_COOLDOWN_SECONDS:
+            return
+        self._cooldowns[key] = now
+
+        row = await self.bot.db.get_user_xp(guild.id, message.author.id)
+        current_xp = int(row["xp"]) if row else 0
+        current_level = int(row["level"]) if row else 0
+
+        gain = random.randint(XP_MIN_GAIN, XP_MAX_GAIN)
+        new_xp, new_level, gained_levels = apply_xp_gain(
+            current_xp, current_level, gain
+        )
+
+        await self.bot.db.upsert_user_xp(
+            guild.id,
+            message.author.id,
+            xp=new_xp,
+            level=new_level,
+            messages_delta=1,
+        )
+
+        if gained_levels > 0:
+            await self._notify_level_up(guild, message.author, new_level, config)
+
+    @app_commands.command(
+        name="xp",
+        description="exibe o nível, xp atual e posição no ranking de um membro.",
+    )
+    @app_commands.describe(membro="membro para consultar o xp (opcional)")
+    @app_commands.guild_only()
+    async def xp(
+        self,
+        interaction: discord.Interaction,
+        membro: discord.Member | None = None,
+    ) -> None:
+        assert interaction.guild is not None
+        target = membro or interaction.user
+        if not isinstance(target, discord.Member):
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description="não foi possível localizar este membro no servidor.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        row = await self.bot.db.get_user_xp(interaction.guild.id, target.id)
+        level = int(row["level"]) if row else 0
+        current_xp = int(row["xp"]) if row else 0
+        messages = int(row["messages"]) if row else 0
+        xp_next = xp_for_next_level(level)
+        rank_pos = await self.bot.db.get_user_rank(interaction.guild.id, target.id)
+
+        bar = _build_progress_bar(current_xp, xp_next)
+        rank_label = f"#{rank_pos}" if rank_pos is not None else "sem posição"
+
+        embed = discord.Embed(
+            title=f"xp · {target.display_name.lower()}",
+            description="\n".join(
+                [
+                    f"nível · `{level}` · ranking · `{rank_label}`",
+                    f"progresso · `{bar}` `{current_xp}/{xp_next} xp`",
+                    f"mensagens contabilizadas · `{messages}`",
+                ]
+            ),
+            color=DEFAULT_COLOR,
+        )
+        embed.set_thumbnail(url=target.display_avatar.url)
+        embed.set_footer(text=interaction.guild.name.lower())
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(
+        name="ranking",
+        description="exibe o top 10 de membros com mais nível e xp no servidor.",
+    )
+    @app_commands.guild_only()
+    async def ranking(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        rows = await self.bot.db.get_xp_leaderboard(interaction.guild.id, limit=10)
+
+        if not rows:
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="ranking de xp",
+                    description="ainda não há membros com xp registrado neste servidor.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        lines: list[str] = []
+        for idx, row in enumerate(rows, start=1):
+            uid = int(row["user_id"])
+            lvl = int(row["level"])
+            xp_val = int(row["xp"])
+            xp_next = xp_for_next_level(lvl)
+            lines.append(
+                f"`#{idx:02d}` · <@{uid}> — nv. `{lvl}` · `{xp_val}/{xp_next} xp`"
+            )
+
+        caller_rank = await self.bot.db.get_user_rank(
+            interaction.guild.id, interaction.user.id
+        )
+        footer_text = (
+            f"sua posição · #{caller_rank}"
+            if caller_rank is not None
+            else f"{interaction.guild.name.lower()}"
+        )
+
+        embed = discord.Embed(
+            title=f"ranking · {interaction.guild.name.lower()}",
+            description="\n".join(lines),
+            color=DEFAULT_COLOR,
+        )
+        embed.set_footer(text=footer_text)
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(
+        name="dar-xp",
+        description="adiciona xp manualmente a um membro (staff).",
+    )
+    @app_commands.describe(
+        membro="membro que receberá o xp",
+        quantidade="quantidade de xp a adicionar (1 a 100000)",
+    )
+    @app_commands.guild_only()
+    async def dar_xp(
+        self,
+        interaction: discord.Interaction,
+        membro: discord.Member,
+        quantidade: app_commands.Range[int, 1, 100000],
+    ) -> None:
+        assert interaction.guild is not None
+        if not await self._is_staff(interaction):
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description="apenas administradores ou membros da staff podem conceder xp.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if membro.bot:
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description="não é possível conceder xp para bots.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        row = await self.bot.db.get_user_xp(interaction.guild.id, membro.id)
+        current_xp = int(row["xp"]) if row else 0
+        current_level = int(row["level"]) if row else 0
+
+        new_xp, new_level, gained_levels = apply_xp_gain(
+            current_xp, current_level, quantidade
+        )
+        await self.bot.db.upsert_user_xp(
+            interaction.guild.id,
+            membro.id,
+            xp=new_xp,
+            level=new_level,
+            messages_delta=0,
+        )
+
+        if gained_levels > 0:
+            config = await self.bot.db.get_guild_config(interaction.guild.id)
+            await self._notify_level_up(interaction.guild, membro, new_level, config)
+
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                title="xp concedido",
+                description="\n".join(
+                    [
+                        f"membro · {membro.mention}",
+                        f"adicionado · `+{quantidade} xp`",
+                        f"atual · nv. `{new_level}` · `{new_xp}/{xp_for_next_level(new_level)} xp`",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
+            ),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="resetar-xp",
+        description="zera o xp e nível de um membro no servidor (admin).",
+    )
+    @app_commands.describe(membro="membro que terá o xp zerado")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    async def resetar_xp(
+        self,
+        interaction: discord.Interaction,
+        membro: discord.Member,
+    ) -> None:
+        assert interaction.guild is not None
+        removed = await self.bot.db.reset_user_xp(interaction.guild.id, membro.id)
+        if not removed:
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description=f"{membro.mention} não possui xp registrado.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                title="xp resetado",
+                description=f"o xp e nível de {membro.mention} foram zerados.",
+                color=DEFAULT_COLOR,
+            ),
+            ephemeral=True,
+        )
+
+
+async def setup(bot: KiraBot) -> None:
+    await bot.add_cog(Leveling(bot))

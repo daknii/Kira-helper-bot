@@ -11,6 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.leveling import xp_for_next_level
 from database.db import Database
 from utils.profile_card import ProfileCardData, fetch_image_bytes, render_profile_card
 
@@ -282,6 +283,11 @@ class Profile(commands.Cog):
         config = await self.bot.db.get_guild_config(interaction.guild.id)
         profile_row = await self.bot.db.get_user_profile(interaction.guild.id, target.id)
         badge_rows = await self.bot.db.get_user_badges(interaction.guild.id, target.id)
+        xp_row = await self.bot.db.get_user_xp(interaction.guild.id, target.id)
+        rank_pos = await self.bot.db.get_user_rank(interaction.guild.id, target.id)
+        level = int(xp_row["level"]) if xp_row else 0
+        xp_val = int(xp_row["xp"]) if xp_row else 0
+        xp_next = xp_for_next_level(level)
 
         rank_name, rank_category, rank_hex = _resolve_member_rank(target, config)
 
@@ -330,6 +336,10 @@ class Profile(commands.Cog):
             badges=[str(row["name"]) for row in badge_rows],
             avatar_bytes=avatar_bytes,
             banner_bytes=banner_bytes,
+            level=level,
+            xp=xp_val,
+            xp_next=xp_next,
+            rank_pos=rank_pos,
         )
 
         buffer = await asyncio.to_thread(render_profile_card, card_data)

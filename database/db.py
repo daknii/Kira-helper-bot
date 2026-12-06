@@ -83,7 +83,21 @@ class Database:
                 cargo_recrutados INTEGER,
                 cargo_aprendiz INTEGER,
                 cargo_samurai INTEGER,
-                rank_role_ids TEXT DEFAULT '{}'
+                rank_role_ids TEXT DEFAULT '{}',
+                canal_levelup INTEGER,
+                automod_anti_invite INTEGER DEFAULT 0,
+                automod_anti_flood INTEGER DEFAULT 0,
+                warn_escalation_enabled INTEGER DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS user_xp (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                xp INTEGER NOT NULL DEFAULT 0,
+                level INTEGER NOT NULL DEFAULT 0,
+                messages INTEGER NOT NULL DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, user_id)
             );
 
             CREATE TABLE IF NOT EXISTS user_profiles (
@@ -210,6 +224,10 @@ class Database:
                 "cargo_aprendiz": "INTEGER",
                 "cargo_samurai": "INTEGER",
                 "rank_role_ids": "TEXT DEFAULT '{}'",
+                "canal_levelup": "INTEGER",
+                "automod_anti_invite": "INTEGER DEFAULT 0",
+                "automod_anti_flood": "INTEGER DEFAULT 0",
+                "warn_escalation_enabled": "INTEGER DEFAULT 0",
             }
             for col, col_type in expected_columns.items():
                 if col not in existing_columns:
@@ -241,7 +259,11 @@ class Database:
                 cargo_recrutados,
                 cargo_aprendiz,
                 cargo_samurai,
-                rank_role_ids
+                rank_role_ids,
+                canal_levelup,
+                automod_anti_invite,
+                automod_anti_flood,
+                warn_escalation_enabled
             FROM guild_config
             WHERE guild_id = ?
             """,
@@ -260,6 +282,7 @@ class Database:
         canal_saida: int | None = None,
         canal_punicoes: int | None = None,
         canal_armadilha: int | None = None,
+        canal_levelup: int | None = None,
     ) -> aiosqlite.Row:
         """Salva ou atualiza parcialmente a configuração do servidor."""
         assert self.conn is not None
@@ -279,9 +302,10 @@ class Database:
                 canal_entrada,
                 canal_saida,
                 canal_punicoes,
-                canal_armadilha
+                canal_armadilha,
+                canal_levelup
             )
-            VALUES (?, ?, ?, COALESCE(?, '[]'), ?, ?, ?, ?)
+            VALUES (?, ?, ?, COALESCE(?, '[]'), ?, ?, ?, ?, ?)
             ON CONFLICT(guild_id) DO UPDATE SET
                 canal_logs = COALESCE(excluded.canal_logs, guild_config.canal_logs),
                 categoria_tickets = COALESCE(excluded.categoria_tickets, guild_config.categoria_tickets),
@@ -292,7 +316,8 @@ class Database:
                 canal_entrada = COALESCE(excluded.canal_entrada, guild_config.canal_entrada),
                 canal_saida = COALESCE(excluded.canal_saida, guild_config.canal_saida),
                 canal_punicoes = COALESCE(excluded.canal_punicoes, guild_config.canal_punicoes),
-                canal_armadilha = COALESCE(excluded.canal_armadilha, guild_config.canal_armadilha)
+                canal_armadilha = COALESCE(excluded.canal_armadilha, guild_config.canal_armadilha),
+                canal_levelup = COALESCE(excluded.canal_levelup, guild_config.canal_levelup)
             """,
             (
                 guild_id,
@@ -303,6 +328,7 @@ class Database:
                 canal_saida,
                 canal_punicoes,
                 canal_armadilha,
+                canal_levelup,
                 serialized_staff,
                 serialized_staff,
             ),
@@ -584,6 +610,128 @@ class Database:
         )
         await self.conn.commit()
         return cursor.rowcount > 0
+
+    async def update_automod_config(
+        self,
+        guild_id: int,
+        *,
+        anti_invite: bool | None = None,
+        anti_flood: bool | None = None,
+        warn_escalation: bool | None = None,
+    ) -> aiosqlite.Row:
+        """Atualiza as flags de auto-moderação e escalonamento de warns."""
+        assert self.conn is not None
+        ai_val = int(anti_invite) if anti_invite is not None else None
+        af_val = int(anti_flood) if anti_flood is not None else None
+        we_val = int(warn_escalation) if warn_escalation is not None else None
+
+        await self.conn.execute(
+            """
+            INSERT INTO guild_config (
+                guild_id,
+                automod_anti_invite,
+                automod_anti_flood,
+                warn_escalation_enabled
+            )
+            VALUES (?, COALESCE(?, 0), COALESCE(?, 0), COALESCE(?, 0))
+            ON CONFLICT(guild_id) DO UPDATE SET
+                automod_anti_invite = COALESCE(?, guild_config.automod_anti_invite),
+                automod_anti_flood = COALESCE(?, guild_config.automod_anti_flood),
+                warn_escalation_enabled = COALESCE(?, guild_config.warn_escalation_enabled)
+            """,
+            (guild_id, ai_val, af_val, we_val, ai_val, af_val, we_val),
+        )
+        await self.conn.commit()
+        row = await self.get_guild_config(guild_id)
+        assert row is not None
+        return row
+
+    async def get_user_xp(self, guild_id: int, user_id: int) -> aiosqlite.Row | None:
+        """Retorna os dados de XP/nível de um membro no servidor."""
+        assert self.conn is not None
+        async with self.conn.execute(
+            """
+            SELECT guild_id, user_id, xp, level, messages, updated_at
+            FROM user_xp
+            WHERE guild_id = ? AND user_id = ?
+            """,
+            (guild_id, user_id),
+        ) as cursor:
+            return await cursor.fetchone()
+
+    async def upsert_user_xp(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        xp: int,
+        level: int,
+        messages_delta: int = 0,
+    ) -> aiosqlite.Row:
+        """Cria ou atualiza o registro de XP/nível de um membro."""
+        assert self.conn is not None
+        await self.conn.execute(
+            """
+            INSERT INTO user_xp (guild_id, user_id, xp, level, messages, updated_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(guild_id, user_id) DO UPDATE SET
+                xp = excluded.xp,
+                level = excluded.level,
+                messages = user_xp.messages + ?,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (guild_id, user_id, xp, level, max(0, messages_delta), max(0, messages_delta)),
+        )
+        await self.conn.commit()
+        row = await self.get_user_xp(guild_id, user_id)
+        assert row is not None
+        return row
+
+    async def reset_user_xp(self, guild_id: int, user_id: int) -> bool:
+        """Remove o registro de XP de um membro no servidor."""
+        assert self.conn is not None
+        cursor = await self.conn.execute(
+            "DELETE FROM user_xp WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id),
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
+    async def get_user_rank(self, guild_id: int, user_id: int) -> int | None:
+        """Retorna a posição (1-based) do membro no ranking de XP do servidor."""
+        assert self.conn is not None
+        row = await self.get_user_xp(guild_id, user_id)
+        if row is None:
+            return None
+        async with self.conn.execute(
+            """
+            SELECT COUNT(*) + 1
+            FROM user_xp
+            WHERE guild_id = ?
+              AND (level > ? OR (level = ? AND xp > ?))
+            """,
+            (guild_id, row["level"], row["level"], row["xp"]),
+        ) as cursor:
+            rank_row = await cursor.fetchone()
+            return int(rank_row[0]) if rank_row else 1
+
+    async def get_xp_leaderboard(
+        self, guild_id: int, limit: int = 10
+    ) -> list[aiosqlite.Row]:
+        """Retorna o top N membros ordenados por nível e XP no servidor."""
+        assert self.conn is not None
+        async with self.conn.execute(
+            """
+            SELECT user_id, xp, level, messages
+            FROM user_xp
+            WHERE guild_id = ?
+            ORDER BY level DESC, xp DESC, updated_at ASC
+            LIMIT ?
+            """,
+            (guild_id, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return list(rows)
 
     async def close(self) -> None:
         """Fecha a conexão com o banco de dados."""
