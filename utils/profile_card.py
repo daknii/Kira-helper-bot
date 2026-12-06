@@ -15,11 +15,11 @@ AVATAR_SIZE = 124
 CARD_RADIUS = 24
 
 BG_COLOR = (24, 25, 28, 255)
-SURFACE_COLOR = (35, 37, 42, 255)
-BORDER_COLOR = (52, 55, 64, 255)
+SURFACE_COLOR = (22, 23, 27, 175)
+BORDER_COLOR = (255, 255, 255, 32)
 TEXT_PRIMARY = (242, 243, 245, 255)
-TEXT_SECONDARY = (181, 186, 193, 255)
-TEXT_MUTED = (128, 132, 142, 255)
+TEXT_SECONDARY = (205, 210, 218, 255)
+TEXT_MUTED = (158, 163, 174, 255)
 
 ALLOWED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -164,28 +164,28 @@ def _draw_diamond(
 
 
 def _create_default_banner(accent_rgb: tuple[int, int, int]) -> Image.Image:
-    banner = Image.new("RGBA", (CARD_WIDTH, BANNER_HEIGHT), BG_COLOR)
-    draw = ImageDraw.Draw(banner)
+    bg = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), BG_COLOR)
+    draw = ImageDraw.Draw(bg)
 
-    top_color = _blend((24, 25, 28), accent_rgb, 0.24)
-    bottom_color = (24, 25, 28, 255)
-    for y in range(BANNER_HEIGHT):
-        t = y / max(BANNER_HEIGHT - 1, 1)
+    top_color = _blend((24, 25, 28), accent_rgb, 0.28)
+    bottom_color = (18, 19, 22, 255)
+    for y in range(CARD_HEIGHT):
+        t = y / max(CARD_HEIGHT - 1, 1)
         row_color = _blend(top_color[:3], bottom_color[:3], t)
         draw.line([(0, y), (CARD_WIDTH, y)], fill=row_color)
 
     # Linhas geométricas discretas no canto direito (em camada RGBA separada para alpha_composite)
-    overlay = Image.new("RGBA", (CARD_WIDTH, BANNER_HEIGHT), (0, 0, 0, 0))
+    overlay = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (0, 0, 0, 0))
     ov_draw = ImageDraw.Draw(overlay)
     accent_subtle = (*accent_rgb, 48)
     accent_faint = (*accent_rgb, 22)
     ov_draw.polygon(
-        [(620, 0), (900, 0), (900, BANNER_HEIGHT), (540, BANNER_HEIGHT)],
+        [(620, 0), (900, 0), (900, CARD_HEIGHT), (460, CARD_HEIGHT)],
         fill=accent_faint,
     )
-    ov_draw.line([(540, BANNER_HEIGHT), (620, 0)], fill=accent_subtle, width=2)
-    ov_draw.line([(610, BANNER_HEIGHT), (690, 0)], fill=accent_subtle, width=1)
-    return Image.alpha_composite(banner, overlay)
+    ov_draw.line([(460, CARD_HEIGHT), (620, 0)], fill=accent_subtle, width=2)
+    ov_draw.line([(530, CARD_HEIGHT), (690, 0)], fill=accent_subtle, width=1)
+    return Image.alpha_composite(bg, overlay)
 
 
 def _prepare_banner(banner_bytes: bytes | None, accent_rgb: tuple[int, int, int]) -> Image.Image:
@@ -194,16 +194,20 @@ def _prepare_banner(banner_bytes: bytes | None, accent_rgb: tuple[int, int, int]
             with Image.open(io.BytesIO(banner_bytes)) as raw:
                 fitted = ImageOps.fit(
                     raw.convert("RGBA"),
-                    (CARD_WIDTH, BANNER_HEIGHT),
+                    (CARD_WIDTH, CARD_HEIGHT),
                     method=Image.Resampling.LANCZOS,
                 )
-            # Overlay escuro suave para manter contraste e integração com o corpo do card
-            overlay = Image.new("RGBA", (CARD_WIDTH, BANNER_HEIGHT), (0, 0, 0, 0))
+            # Overlay escuro progressivo: foto mais nítida no topo e mais escura no corpo para leitura
+            overlay = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (0, 0, 0, 0))
             ov_draw = ImageDraw.Draw(overlay)
-            for y in range(BANNER_HEIGHT):
-                t = y / max(BANNER_HEIGHT - 1, 1)
-                alpha = int(35 + (t**1.6) * 185)
-                ov_draw.line([(0, y), (CARD_WIDTH, y)], fill=(24, 25, 28, alpha))
+            for y in range(CARD_HEIGHT):
+                if y < BANNER_HEIGHT:
+                    t = y / max(BANNER_HEIGHT - 1, 1)
+                    alpha = int(45 + t * 95)  # 45 -> 140
+                else:
+                    t = (y - BANNER_HEIGHT) / max(CARD_HEIGHT - BANNER_HEIGHT - 1, 1)
+                    alpha = int(155 + t * 40)  # 155 -> 195
+                ov_draw.line([(0, y), (CARD_WIDTH, y)], fill=(12, 13, 16, alpha))
             return Image.alpha_composite(fitted, overlay)
         except Exception:
             pass
@@ -318,20 +322,20 @@ def render_profile_card(data: ProfileCardData) -> io.BytesIO:
     accent_rgb = _hex_to_rgb(data.accent_hex)
     accent_rgba = (*accent_rgb, 255)
 
-    card = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), BG_COLOR)
-    banner = _prepare_banner(data.banner_bytes, accent_rgb)
-    card.paste(banner, (0, 0))
+    card = _prepare_banner(data.banner_bytes, accent_rgb)
 
-    draw = ImageDraw.Draw(card)
+    # Camada UI em RGBA para que transparências sejam compostas corretamente sobre a foto
+    ui = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ui)
 
-    # Linha divisória sutil abaixo do banner
+    # Linha divisória sutil abaixo da área superior
     draw.rectangle((0, BANNER_HEIGHT - 2, CARD_WIDTH, BANNER_HEIGHT), fill=(*accent_rgb, 140))
 
-    # Avatar circular sobreposto ao banner
+    # Avatar circular sobreposto à área superior e à linha divisória
     avatar_widget = _prepare_circular_avatar(data.avatar_bytes, data.display_name, accent_rgb)
     avatar_x = 36
     avatar_y = 70
-    card.alpha_composite(avatar_widget, (avatar_x, avatar_y))
+    ui.alpha_composite(avatar_widget, (avatar_x, avatar_y))
 
     # Fontes
     font_name = _load_font(28, bold=True)
@@ -481,13 +485,14 @@ def render_profile_card(data: ProfileCardData) -> io.BytesIO:
             cursor_x += bw + 8
             remaining -= 1
 
-    # Borda externa sutil + cantos arredondados
+    # Borda externa sutil + composição da camada UI + cantos arredondados
     draw.rounded_rectangle(
         (0, 0, CARD_WIDTH - 1, CARD_HEIGHT - 1),
         radius=CARD_RADIUS,
         outline=BORDER_COLOR,
         width=1,
     )
+    card = Image.alpha_composite(card, ui)
     final_card = _apply_rounded_corners(card, CARD_RADIUS)
 
     buffer = io.BytesIO()
