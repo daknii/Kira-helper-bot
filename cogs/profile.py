@@ -27,7 +27,7 @@ RANK_HIERARCHY: list[tuple[str, str, str, str]] = [
     # (chave_normalizada, nome_exibicao, categoria, cor_padrao_hex)
     ("imperador", "Imperador", "alto escalão", "#D4AF37"),
     ("imperatriz", "Imperatriz", "alto escalão", "#5CE1E6"),
-    ("regente", "Regente", "alto escalão", "#E02847"),
+    ("monarca", "Monarca", "alto escalão", "#E02847"),
     ("fundadores", "Fundadores", "alto escalão", "#D32F2F"),
     ("conselheiro", "Conselheiro", "alto escalão", "#C5CCD6"),
     ("mensageiro", "Mensageiro", "alto escalão", "#B388FF"),
@@ -50,7 +50,7 @@ def _normalize_hex(value: str | None) -> str | None:
 
 
 def _normalize_role_name(name: str) -> str:
-    """Normaliza nomes de cargos (inclusive fontes Unicode estilizadas como 𝐑𝐞𝐠𝐞𝐧𝐭𝐞)."""
+    """Normaliza nomes de cargos (inclusive fontes Unicode estilizadas como 𝐌𝐨𝐧𝐚𝐫𝐜𝐚)."""
     decomposed = unicodedata.normalize("NFKD", name)
     without_accents = "".join(
         ch for ch in decomposed if not unicodedata.combining(ch)

@@ -70,18 +70,6 @@ def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int] = (180, 188, 200)
         return fallback
 
 
-def _ensure_readable_accent(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
-    """Garante contraste mínimo contra o fundo escuro do card."""
-    r, g, b = rgb
-    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    if luminance < 75:
-        factor = 0.45
-        r = int(r + (255 - r) * factor)
-        g = int(g + (255 - g) * factor)
-        b = int(b + (255 - b) * factor)
-    return (r, g, b)
-
-
 def _blend(c1: tuple[int, int, int], c2: tuple[int, int, int], alpha: float) -> tuple[int, int, int, int]:
     r = int(c1[0] * (1 - alpha) + c2[0] * alpha)
     g = int(c1[1] * (1 - alpha) + c2[1] * alpha)
@@ -327,7 +315,7 @@ async def fetch_image_bytes(
 
 def render_profile_card(data: ProfileCardData) -> io.BytesIO:
     """Renderiza o card de perfil em PNG (900x420) com estética minimalista escura."""
-    accent_rgb = _ensure_readable_accent(_hex_to_rgb(data.accent_hex))
+    accent_rgb = _hex_to_rgb(data.accent_hex)
     accent_rgba = (*accent_rgb, 255)
 
     card = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), BG_COLOR)

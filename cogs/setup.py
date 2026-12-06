@@ -267,7 +267,7 @@ class Setup(commands.Cog):
     @app_commands.describe(
         imperador="cargo de Imperador",
         imperatriz="cargo de Imperatriz",
-        regente="cargo de Regente",
+        monarca="cargo de Monarca",
         fundadores="cargo de Fundadores",
         conselheiro="cargo de Conselheiro",
         mensageiro="cargo de Mensageiro",
@@ -284,7 +284,7 @@ class Setup(commands.Cog):
         interaction: discord.Interaction,
         imperador: discord.Role | None = None,
         imperatriz: discord.Role | None = None,
-        regente: discord.Role | None = None,
+        monarca: discord.Role | None = None,
         fundadores: discord.Role | None = None,
         conselheiro: discord.Role | None = None,
         mensageiro: discord.Role | None = None,
@@ -299,7 +299,7 @@ class Setup(commands.Cog):
         rank_params: list[tuple[str, str, discord.Role | None]] = [
             ("imperador", "Imperador", imperador),
             ("imperatriz", "Imperatriz", imperatriz),
-            ("regente", "Regente", regente),
+            ("monarca", "Monarca", monarca),
             ("fundadores", "Fundadores", fundadores),
             ("conselheiro", "Conselheiro", conselheiro),
             ("mensageiro", "Mensageiro", mensageiro),
