@@ -43,6 +43,34 @@ def apply_xp_gain(
     return xp, level, gained_levels
 
 
+def apply_xp_loss(
+    current_xp: int, current_level: int, loss: int
+) -> tuple[int, int, int, int]:
+    """Aplica remoção de XP (podendo reduzir níveis) e retorna (novo_xp, novo_nivel, niveis_perdidos, xp_removido)."""
+    xp = max(0, current_xp)
+    level = max(0, current_level)
+    remaining = max(0, loss)
+    lost_levels = 0
+    removed = 0
+
+    while remaining > 0:
+        if xp >= remaining:
+            xp -= remaining
+            removed += remaining
+            remaining = 0
+        else:
+            removed += xp
+            remaining -= xp
+            xp = 0
+            if level == 0:
+                break
+            level -= 1
+            lost_levels += 1
+            xp = xp_for_next_level(level)
+
+    return xp, level, lost_levels, removed
+
+
 def _build_progress_bar(xp: int, xp_next: int, width: int = 12) -> str:
     ratio = min(1.0, max(0.0, xp / max(1, xp_next)))
     filled = round(ratio * width)
@@ -302,6 +330,82 @@ class Leveling(commands.Cog):
                     [
                         f"membro · {membro.mention}",
                         f"adicionado · `+{quantidade} xp`",
+                        f"atual · nv. `{new_level}` · `{new_xp}/{xp_for_next_level(new_level)} xp`",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
+            ),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="remover-xp",
+        description="remove xp manualmente de um membro (staff).",
+    )
+    @app_commands.describe(
+        membro="membro que perderá o xp",
+        quantidade="quantidade de xp a remover (1 a 100000)",
+    )
+    @app_commands.guild_only()
+    async def remover_xp(
+        self,
+        interaction: discord.Interaction,
+        membro: discord.Member,
+        quantidade: app_commands.Range[int, 1, 100000],
+    ) -> None:
+        assert interaction.guild is not None
+        if not await self._is_staff(interaction):
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description="apenas administradores ou membros da staff podem remover xp.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if membro.bot:
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description="não é possível remover xp de bots.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        row = await self.bot.db.get_user_xp(interaction.guild.id, membro.id)
+        current_xp = int(row["xp"]) if row else 0
+        current_level = int(row["level"]) if row else 0
+
+        if current_level == 0 and current_xp == 0:
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description=f"{membro.mention} não possui xp para remover.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        new_xp, new_level, _, actual_removed = apply_xp_loss(
+            current_xp, current_level, quantidade
+        )
+        await self.bot.db.upsert_user_xp(
+            interaction.guild.id,
+            membro.id,
+            xp=new_xp,
+            level=new_level,
+            messages_delta=0,
+        )
+
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                title="xp removido",
+                description="\n".join(
+                    [
+                        f"membro · {membro.mention}",
+                        f"removido · `-{actual_removed} xp`",
                         f"atual · nv. `{new_level}` · `{new_xp}/{xp_for_next_level(new_level)} xp`",
                     ]
                 ),
