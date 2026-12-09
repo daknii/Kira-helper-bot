@@ -13,6 +13,20 @@ if TYPE_CHECKING:
 DEFAULT_COLOR = 0x2B2D31
 
 
+def deduplicate_members(
+    members: list[discord.Member | None],
+) -> list[discord.Member]:
+    """Remove valores None e membros duplicados preservando a ordem."""
+    seen: set[int] = set()
+    unique: list[discord.Member] = []
+    for member in members:
+        if member is None or member.id in seen:
+            continue
+        seen.add(member.id)
+        unique.append(member)
+    return unique
+
+
 class Moderation(commands.Cog):
     """Sistema completo de moderação com estética minimalista e logs automáticos."""
 
@@ -129,11 +143,15 @@ class Moderation(commands.Cog):
 
     @app_commands.command(
         name="warn",
-        description="registra uma advertência para um membro.",
+        description="registra uma advertência para um ou mais membros.",
     )
     @app_commands.describe(
         membro="membro que receberá a advertência",
         motivo="motivo da advertência",
+        membro_2="segundo membro (opcional)",
+        membro_3="terceiro membro (opcional)",
+        membro_4="quarto membro (opcional)",
+        membro_5="quinto membro (opcional)",
     )
     @app_commands.guild_only()
     async def warn(
@@ -141,6 +159,10 @@ class Moderation(commands.Cog):
         interaction: discord.Interaction,
         membro: discord.Member,
         motivo: app_commands.Range[str, 1, 400],
+        membro_2: discord.Member | None = None,
+        membro_3: discord.Member | None = None,
+        membro_4: discord.Member | None = None,
+        membro_5: discord.Member | None = None,
     ) -> None:
         assert interaction.guild is not None
         assert isinstance(interaction.user, discord.Member)
@@ -152,130 +174,182 @@ class Moderation(commands.Cog):
             )
             return
 
-        if membro.bot:
-            await interaction.response.send_message(
-                embed=self._error_embed("não é possível advertir bots."),
-                ephemeral=True,
-            )
-            return
-
-        hierarchy_error = self._check_hierarchy(interaction.guild, interaction.user, membro)
-        if hierarchy_error:
-            await interaction.response.send_message(
-                embed=self._error_embed(hierarchy_error),
-                ephemeral=True,
-            )
-            return
-
+        targets = deduplicate_members([membro, membro_2, membro_3, membro_4, membro_5])
         await interaction.response.defer(ephemeral=True, thinking=True)
 
-        warn_id, total_warns = await self.bot.db.add_warn(
-            interaction.guild.id,
-            membro.id,
-            interaction.user.id,
-            motivo,
-        )
-
-        dm_sent = True
-        dm_embed = discord.Embed(
-            title=f"advertência · {interaction.guild.name.lower()}",
-            description="\n".join(
-                [
-                    f"motivo · {motivo}",
-                    f"total de advertências · `{total_warns}`",
-                ]
-            ),
-            color=DEFAULT_COLOR,
-        )
-        dm_embed.set_footer(text=f"warn #{warn_id}")
-        try:
-            await membro.send(embed=dm_embed)
-        except (discord.Forbidden, discord.HTTPException):
-            dm_sent = False
-
-        dm_note = "aviso enviado na dm" if dm_sent else "dm fechada (não notificado)"
-        confirm_embed = discord.Embed(
-            title="advertência registrada",
-            description="\n".join(
-                [
-                    f"membro · {membro.mention}",
-                    f"motivo · {motivo}",
-                    f"warns ativos · `{total_warns}` · id `#{warn_id}`",
-                ]
-            ),
-            color=DEFAULT_COLOR,
-        )
-        confirm_embed.set_footer(text=dm_note)
-        await interaction.followup.send(embed=confirm_embed, ephemeral=True)
-
-        log_embed = discord.Embed(
-            title="log · warn",
-            description="\n".join(
-                [
-                    f"membro · {membro.mention} (`{membro.id}`)",
-                    f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
-                    f"motivo · {motivo}",
-                    f"id · `#{warn_id}` · total · `{total_warns}`",
-                    f"dm · {dm_note}",
-                ]
-            ),
-            color=DEFAULT_COLOR,
-        )
-        await self._send_log(interaction.guild, log_embed)
-        await self._send_punishment(
-            interaction.guild,
-            target_text=f"{membro.mention} (`{membro.id}`)",
-            action=f"warn #{warn_id} ({total_warns} ativo(s))",
-            reason=motivo,
-            moderator=interaction.user,
-        )
-
-        # Escalonamento automático: 3 warns = ban
         config = await self.bot.db.get_guild_config(interaction.guild.id)
-        if config and config["warn_escalation_enabled"] and total_warns >= 3:
-            escalation_reason = (
-                f"escalonamento automático: atingiu {total_warns} advertências (último motivo: {motivo})"
+        escalation_enabled = bool(config and config["warn_escalation_enabled"])
+
+        succeeded: list[tuple[discord.Member, int, int, str, str | None]] = []
+        failed: list[tuple[discord.Member, str]] = []
+
+        for target in targets:
+            if target.bot:
+                failed.append((target, "não é possível advertir bots."))
+                continue
+
+            hierarchy_error = self._check_hierarchy(
+                interaction.guild, interaction.user, target
             )
+            if hierarchy_error:
+                failed.append((target, hierarchy_error))
+                continue
+
+            warn_id, total_warns = await self.bot.db.add_warn(
+                interaction.guild.id,
+                target.id,
+                interaction.user.id,
+                motivo,
+            )
+
+            dm_sent = True
+            dm_embed = discord.Embed(
+                title=f"advertência · {interaction.guild.name.lower()}",
+                description="\n".join(
+                    [
+                        f"motivo · {motivo}",
+                        f"total de advertências · `{total_warns}`",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
+            )
+            dm_embed.set_footer(text=f"warn #{warn_id}")
             try:
-                await membro.ban(reason=escalation_reason, delete_message_seconds=0)
+                await target.send(embed=dm_embed)
             except (discord.Forbidden, discord.HTTPException):
+                dm_sent = False
+
+            dm_note = "aviso enviado na dm" if dm_sent else "dm fechada (não notificado)"
+
+            log_embed = discord.Embed(
+                title="log · warn",
+                description="\n".join(
+                    [
+                        f"membro · {target.mention} (`{target.id}`)",
+                        f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
+                        f"motivo · {motivo}",
+                        f"id · `#{warn_id}` · total · `{total_warns}`",
+                        f"dm · {dm_note}",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
+            )
+            await self._send_log(interaction.guild, log_embed)
+            await self._send_punishment(
+                interaction.guild,
+                target_text=f"{target.mention} (`{target.id}`)",
+                action=f"warn #{warn_id} ({total_warns} ativo(s))",
+                reason=motivo,
+                moderator=interaction.user,
+            )
+
+            # Escalonamento automático: 3 warns = ban
+            escalation_status: str | None = None
+            if escalation_enabled and total_warns >= 3:
+                escalation_reason = (
+                    f"escalonamento automático: atingiu {total_warns} advertências (último motivo: {motivo})"
+                )
+                try:
+                    await target.ban(reason=escalation_reason, delete_message_seconds=0)
+                except (discord.Forbidden, discord.HTTPException):
+                    escalation_status = "failed"
+                else:
+                    escalation_status = "banned"
+                    esc_log = discord.Embed(
+                        title="log · ban (escalonamento)",
+                        description="\n".join(
+                            [
+                                f"membro · `{target}` (`{target.id}`)",
+                                f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
+                                f"warns ativos · `{total_warns}`",
+                                f"motivo · {escalation_reason}",
+                            ]
+                        ),
+                        color=DEFAULT_COLOR,
+                    )
+                    await self._send_log(interaction.guild, esc_log)
+                    await self._send_punishment(
+                        interaction.guild,
+                        target_text=f"`{target}` (`{target.id}`)",
+                        action="ban (escalonamento 3 warns)",
+                        reason=escalation_reason,
+                        moderator=interaction.guild.me or interaction.user,
+                    )
+
+            succeeded.append((target, warn_id, total_warns, dm_note, escalation_status))
+
+        if len(targets) == 1:
+            if failed:
                 await interaction.followup.send(
-                    embed=self._error_embed(
-                        f"{membro.mention} atingiu `{total_warns}` warns, mas não foi possível aplicar o ban automático."
-                    ),
+                    embed=self._error_embed(failed[0][1]),
                     ephemeral=True,
                 )
-            else:
+                return
+
+            target, warn_id, total_warns, dm_note, escalation_status = succeeded[0]
+            confirm_embed = discord.Embed(
+                title="advertência registrada",
+                description="\n".join(
+                    [
+                        f"membro · {target.mention}",
+                        f"motivo · {motivo}",
+                        f"warns ativos · `{total_warns}` · id `#{warn_id}`",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
+            )
+            confirm_embed.set_footer(text=dm_note)
+            await interaction.followup.send(embed=confirm_embed, ephemeral=True)
+
+            if escalation_status == "banned":
                 await interaction.followup.send(
                     embed=discord.Embed(
                         title="escalonamento automático · ban",
                         description=(
-                            f"{membro.mention} atingiu `{total_warns}` advertências e foi **banido automaticamente**."
+                            f"{target.mention} atingiu `{total_warns}` advertências e foi **banido automaticamente**."
                         ),
                         color=DEFAULT_COLOR,
                     ),
                     ephemeral=True,
                 )
-                esc_log = discord.Embed(
-                    title="log · ban (escalonamento)",
-                    description="\n".join(
-                        [
-                            f"membro · `{membro}` (`{membro.id}`)",
-                            f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
-                            f"warns ativos · `{total_warns}`",
-                            f"motivo · {escalation_reason}",
-                        ]
+            elif escalation_status == "failed":
+                await interaction.followup.send(
+                    embed=self._error_embed(
+                        f"{target.mention} atingiu `{total_warns}` warns, mas não foi possível aplicar o ban automático."
                     ),
-                    color=DEFAULT_COLOR,
+                    ephemeral=True,
                 )
-                await self._send_log(interaction.guild, esc_log)
-                await self._send_punishment(
-                    interaction.guild,
-                    target_text=f"`{membro}` (`{membro.id}`)",
-                    action="ban (escalonamento 3 warns)",
-                    reason=escalation_reason,
-                    moderator=interaction.guild.me or interaction.user,
+            return
+
+        lines = [f"motivo · {motivo}"]
+        if succeeded:
+            lines.append(f"\n**aplicado ({len(succeeded)})**")
+            for target, warn_id, total_warns, dm_note, escalation_status in succeeded:
+                extra = ""
+                if escalation_status == "banned":
+                    extra = " · **banido (escalonamento)**"
+                elif escalation_status == "failed":
+                    extra = " · falha no ban automático"
+                lines.append(
+                    f"• {target.mention} · id `#{warn_id}` · warns `{total_warns}` · {dm_note}{extra}"
                 )
+        if failed:
+            lines.append(f"\n**não aplicado ({len(failed)})**")
+            for target, reason in failed:
+                lines.append(f"• {target.mention} · {reason}")
+
+        title = (
+            "advertências registradas" if succeeded else "nenhuma advertência registrada"
+        )
+        summary_embed = discord.Embed(
+            title=title,
+            description="\n".join(lines),
+            color=DEFAULT_COLOR,
+        )
+        summary_embed.set_footer(
+            text=f"{len(succeeded)} aplicado(s) · {len(failed)} falha(s)"
+        )
+        await interaction.followup.send(embed=summary_embed, ephemeral=True)
 
     @app_commands.command(
         name="warns",
@@ -480,11 +554,15 @@ class Moderation(commands.Cog):
 
     @app_commands.command(
         name="kick",
-        description="expulsa um membro do servidor.",
+        description="expulsa um ou mais membros do servidor.",
     )
     @app_commands.describe(
         membro="membro a ser expulso",
         motivo="motivo da expulsão",
+        membro_2="segundo membro (opcional)",
+        membro_3="terceiro membro (opcional)",
+        membro_4="quarto membro (opcional)",
+        membro_5="quinto membro (opcional)",
     )
     @app_commands.guild_only()
     async def kick(
@@ -492,6 +570,10 @@ class Moderation(commands.Cog):
         interaction: discord.Interaction,
         membro: discord.Member,
         motivo: app_commands.Range[str, 1, 400] = "sem motivo informado",
+        membro_2: discord.Member | None = None,
+        membro_3: discord.Member | None = None,
+        membro_4: discord.Member | None = None,
+        membro_5: discord.Member | None = None,
     ) -> None:
         assert interaction.guild is not None
         assert isinstance(interaction.user, discord.Member)
@@ -503,71 +585,106 @@ class Moderation(commands.Cog):
             )
             return
 
-        hierarchy_error = self._check_hierarchy(interaction.guild, interaction.user, membro)
-        if hierarchy_error:
-            await interaction.response.send_message(
-                embed=self._error_embed(hierarchy_error),
-                ephemeral=True,
-            )
-            return
-
+        targets = deduplicate_members([membro, membro_2, membro_3, membro_4, membro_5])
         await interaction.response.defer(ephemeral=True, thinking=True)
 
-        try:
-            await membro.kick(reason=f"{interaction.user}: {motivo}")
-        except discord.Forbidden:
-            await interaction.followup.send(
-                embed=self._error_embed("não tenho permissão para expulsar este membro."),
-                ephemeral=True,
+        succeeded: list[discord.Member] = []
+        failed: list[tuple[discord.Member, str]] = []
+
+        for target in targets:
+            hierarchy_error = self._check_hierarchy(
+                interaction.guild, interaction.user, target
             )
-            return
-        except discord.HTTPException:
-            await interaction.followup.send(
-                embed=self._error_embed("não foi possível expulsar este membro."),
-                ephemeral=True,
+            if hierarchy_error:
+                failed.append((target, hierarchy_error))
+                continue
+
+            try:
+                await target.kick(reason=f"{interaction.user}: {motivo}")
+            except discord.Forbidden:
+                failed.append((target, "não tenho permissão para expulsar este membro."))
+                continue
+            except discord.HTTPException:
+                failed.append((target, "não foi possível expulsar este membro."))
+                continue
+
+            succeeded.append(target)
+
+            log_embed = discord.Embed(
+                title="log · kick",
+                description="\n".join(
+                    [
+                        f"membro · `{target}` (`{target.id}`)",
+                        f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
+                        f"motivo · {motivo}",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
             )
+            await self._send_log(interaction.guild, log_embed)
+            await self._send_punishment(
+                interaction.guild,
+                target_text=f"`{target}` (`{target.id}`)",
+                action="kick",
+                reason=motivo,
+                moderator=interaction.user,
+            )
+
+        if len(targets) == 1:
+            if failed:
+                await interaction.followup.send(
+                    embed=self._error_embed(failed[0][1]),
+                    ephemeral=True,
+                )
+                return
+
+            target = succeeded[0]
+            embed = discord.Embed(
+                title="membro expulso",
+                description="\n".join(
+                    [
+                        f"membro · `{target}` (`{target.id}`)",
+                        f"motivo · {motivo}",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
+            )
+            await interaction.followup.send(embed=embed, ephemeral=True)
             return
 
-        embed = discord.Embed(
-            title="membro expulso",
-            description="\n".join(
-                [
-                    f"membro · `{membro}` (`{membro.id}`)",
-                    f"motivo · {motivo}",
-                ]
-            ),
-            color=DEFAULT_COLOR,
-        )
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        lines = [f"motivo · {motivo}"]
+        if succeeded:
+            lines.append(f"\n**expulsos ({len(succeeded)})**")
+            for target in succeeded:
+                lines.append(f"• `{target}` (`{target.id}`)")
+        if failed:
+            lines.append(f"\n**não aplicado ({len(failed)})**")
+            for target, reason in failed:
+                lines.append(f"• {target.mention} · {reason}")
 
-        log_embed = discord.Embed(
-            title="log · kick",
-            description="\n".join(
-                [
-                    f"membro · `{membro}` (`{membro.id}`)",
-                    f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
-                    f"motivo · {motivo}",
-                ]
-            ),
+        title = "membros expulsos" if succeeded else "nenhum membro expulso"
+        summary_embed = discord.Embed(
+            title=title,
+            description="\n".join(lines),
             color=DEFAULT_COLOR,
         )
-        await self._send_log(interaction.guild, log_embed)
-        await self._send_punishment(
-            interaction.guild,
-            target_text=f"`{membro}` (`{membro.id}`)",
-            action="kick",
-            reason=motivo,
-            moderator=interaction.user,
+        summary_embed.set_footer(
+            text=f"{len(succeeded)} expulso(s) · {len(failed)} falha(s)"
         )
+        await interaction.followup.send(embed=summary_embed, ephemeral=True)
 
     @app_commands.command(
         name="ban",
-        description="bane um membro do servidor.",
+        description="bane um ou mais membros do servidor.",
     )
     @app_commands.describe(
         membro="membro a ser banido",
         motivo="motivo do banimento",
         deletar_mensagens_dias="dias de histórico de mensagens para apagar (0 a 7)",
+        membro_2="segundo membro (opcional)",
+        membro_3="terceiro membro (opcional)",
+        membro_4="quarto membro (opcional)",
+        membro_5="quinto membro (opcional)",
     )
     @app_commands.guild_only()
     async def ban(
@@ -576,6 +693,10 @@ class Moderation(commands.Cog):
         membro: discord.Member,
         motivo: app_commands.Range[str, 1, 400] = "sem motivo informado",
         deletar_mensagens_dias: app_commands.Range[int, 0, 7] = 0,
+        membro_2: discord.Member | None = None,
+        membro_3: discord.Member | None = None,
+        membro_4: discord.Member | None = None,
+        membro_5: discord.Member | None = None,
     ) -> None:
         assert interaction.guild is not None
         assert isinstance(interaction.user, discord.Member)
@@ -587,67 +708,101 @@ class Moderation(commands.Cog):
             )
             return
 
-        hierarchy_error = self._check_hierarchy(interaction.guild, interaction.user, membro)
-        if hierarchy_error:
-            await interaction.response.send_message(
-                embed=self._error_embed(hierarchy_error),
-                ephemeral=True,
-            )
-            return
-
+        targets = deduplicate_members([membro, membro_2, membro_3, membro_4, membro_5])
         await interaction.response.defer(ephemeral=True, thinking=True)
 
-        try:
-            await membro.ban(
-                reason=f"{interaction.user}: {motivo}",
-                delete_message_seconds=deletar_mensagens_dias * 86400,
+        succeeded: list[discord.Member] = []
+        failed: list[tuple[discord.Member, str]] = []
+
+        for target in targets:
+            hierarchy_error = self._check_hierarchy(
+                interaction.guild, interaction.user, target
             )
-        except discord.Forbidden:
-            await interaction.followup.send(
-                embed=self._error_embed("não tenho permissão para banir este membro."),
-                ephemeral=True,
+            if hierarchy_error:
+                failed.append((target, hierarchy_error))
+                continue
+
+            try:
+                await target.ban(
+                    reason=f"{interaction.user}: {motivo}",
+                    delete_message_seconds=deletar_mensagens_dias * 86400,
+                )
+            except discord.Forbidden:
+                failed.append((target, "não tenho permissão para banir este membro."))
+                continue
+            except discord.HTTPException:
+                failed.append((target, "não foi possível banir este membro."))
+                continue
+
+            succeeded.append(target)
+
+            log_embed = discord.Embed(
+                title="log · ban",
+                description="\n".join(
+                    [
+                        f"membro · `{target}` (`{target.id}`)",
+                        f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
+                        f"motivo · {motivo}",
+                        f"mensagens apagadas · `{deletar_mensagens_dias} dia(s)`",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
             )
-            return
-        except discord.HTTPException:
-            await interaction.followup.send(
-                embed=self._error_embed("não foi possível banir este membro."),
-                ephemeral=True,
+            await self._send_log(interaction.guild, log_embed)
+            await self._send_punishment(
+                interaction.guild,
+                target_text=f"`{target}` (`{target.id}`)",
+                action="ban",
+                reason=motivo,
+                moderator=interaction.user,
             )
+
+        if len(targets) == 1:
+            if failed:
+                await interaction.followup.send(
+                    embed=self._error_embed(failed[0][1]),
+                    ephemeral=True,
+                )
+                return
+
+            target = succeeded[0]
+            embed = discord.Embed(
+                title="membro banido",
+                description="\n".join(
+                    [
+                        f"membro · `{target}` (`{target.id}`)",
+                        f"motivo · {motivo}",
+                        f"mensagens apagadas · `{deletar_mensagens_dias} dia(s)`",
+                    ]
+                ),
+                color=DEFAULT_COLOR,
+            )
+            await interaction.followup.send(embed=embed, ephemeral=True)
             return
 
-        embed = discord.Embed(
-            title="membro banido",
-            description="\n".join(
-                [
-                    f"membro · `{membro}` (`{membro.id}`)",
-                    f"motivo · {motivo}",
-                    f"mensagens apagadas · `{deletar_mensagens_dias} dia(s)`",
-                ]
-            ),
-            color=DEFAULT_COLOR,
-        )
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        lines = [
+            f"motivo · {motivo}",
+            f"mensagens apagadas · `{deletar_mensagens_dias} dia(s)`",
+        ]
+        if succeeded:
+            lines.append(f"\n**banidos ({len(succeeded)})**")
+            for target in succeeded:
+                lines.append(f"• `{target}` (`{target.id}`)")
+        if failed:
+            lines.append(f"\n**não aplicado ({len(failed)})**")
+            for target, reason in failed:
+                lines.append(f"• {target.mention} · {reason}")
 
-        log_embed = discord.Embed(
-            title="log · ban",
-            description="\n".join(
-                [
-                    f"membro · `{membro}` (`{membro.id}`)",
-                    f"moderador · {interaction.user.mention} (`{interaction.user.id}`)",
-                    f"motivo · {motivo}",
-                    f"mensagens apagadas · `{deletar_mensagens_dias} dia(s)`",
-                ]
-            ),
+        title = "membros banidos" if succeeded else "nenhum membro banido"
+        summary_embed = discord.Embed(
+            title=title,
+            description="\n".join(lines),
             color=DEFAULT_COLOR,
         )
-        await self._send_log(interaction.guild, log_embed)
-        await self._send_punishment(
-            interaction.guild,
-            target_text=f"`{membro}` (`{membro.id}`)",
-            action="ban",
-            reason=motivo,
-            moderator=interaction.user,
+        summary_embed.set_footer(
+            text=f"{len(succeeded)} banido(s) · {len(failed)} falha(s)"
         )
+        await interaction.followup.send(embed=summary_embed, ephemeral=True)
 
     @app_commands.command(
         name="clear",
