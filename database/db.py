@@ -1,8 +1,70 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import aiosqlite
+
+
+GUILD_CONFIG_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("guild_id", "INTEGER PRIMARY KEY"),
+    ("canal_logs", "INTEGER"),
+    ("categoria_tickets", "INTEGER"),
+    ("staff_role_ids", "TEXT DEFAULT '[]'"),
+    ("canal_entrada", "INTEGER"),
+    ("canal_saida", "INTEGER"),
+    ("canal_punicoes", "INTEGER"),
+    ("canal_armadilha", "INTEGER"),
+    ("cargo_recrutados", "INTEGER"),
+    ("cargo_aprendiz", "INTEGER"),
+    ("cargo_samurai", "INTEGER"),
+    ("rank_role_ids", "TEXT DEFAULT '{}'"),
+    ("canal_levelup", "INTEGER"),
+    ("automod_anti_invite", "INTEGER DEFAULT 0"),
+    ("automod_anti_flood", "INTEGER DEFAULT 0"),
+    ("warn_escalation_enabled", "INTEGER DEFAULT 0"),
+)
+
+LEGACY_GUILD_CONFIG_COLUMNS: frozenset[str] = frozenset(
+    {
+        "log_channel_id",
+        "ticket_category_id",
+        "staff_role_id",
+        "cargo_staff",
+        "welcome_channel_id",
+        "leave_channel_id",
+        "punishments_channel_id",
+        "canal_analise_divisao",
+    }
+)
+
+_LEGACY_CHANNEL_MAP: dict[str, str] = {
+    "canal_logs": "log_channel_id",
+    "categoria_tickets": "ticket_category_id",
+    "canal_entrada": "welcome_channel_id",
+    "canal_saida": "leave_channel_id",
+    "canal_punicoes": "punishments_channel_id",
+}
+
+_TEXT_DEFAULT_COLUMNS: dict[str, str] = {
+    "rank_role_ids": "'{}'",
+}
+
+_INT_DEFAULT_COLUMNS: frozenset[str] = frozenset(
+    {
+        "automod_anti_invite",
+        "automod_anti_flood",
+        "warn_escalation_enabled",
+    }
+)
+
+
+def _guild_config_create_sql(table_name: str, *, if_not_exists: bool = False) -> str:
+    cols_sql = ",\n                ".join(
+        f"{name} {definition}" for name, definition in GUILD_CONFIG_COLUMNS
+    )
+    clause = "IF NOT EXISTS " if if_not_exists else ""
+    return f"CREATE TABLE {clause}{table_name} (\n                {cols_sql}\n            )"
 
 
 class Database:
@@ -55,13 +117,218 @@ class Database:
             result[key.strip().lower()] = role_id
         return result
 
+    def _next_pre_migration_backup_path(self) -> Path:
+        """Gera um caminho único para backup pré-migração sem sobrescrever arquivos existentes."""
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stem = self.db_path.stem
+        suffix = self.db_path.suffix or ".db"
+        parent = self.db_path.parent
+        candidate = parent / f"{stem}.pre-migration-{timestamp}{suffix}"
+        counter = 1
+        while candidate.exists():
+            candidate = parent / f"{stem}.pre-migration-{timestamp}-{counter}{suffix}"
+            counter += 1
+        return candidate
+
+    async def _collect_db_snapshot_stats(
+        self, conn: aiosqlite.Connection
+    ) -> tuple[set[str], list[str], dict[str, int]]:
+        """Coleta tabelas existentes, colunas de guild_config e contagem de linhas por tabela."""
+        async with conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        ) as cursor:
+            tables = {str(row[0]) for row in await cursor.fetchall()}
+
+        guild_config_cols: list[str] = []
+        if "guild_config" in tables:
+            async with conn.execute("PRAGMA table_info(guild_config)") as cursor:
+                guild_config_cols = [str(row[1]) for row in await cursor.fetchall()]
+
+        row_counts: dict[str, int] = {}
+        for table in sorted(tables):
+            escaped = table.replace('"', '""')
+            async with conn.execute(f'SELECT COUNT(*) FROM "{escaped}"') as cursor:
+                count_row = await cursor.fetchone()
+                row_counts[table] = int(count_row[0]) if count_row else 0
+
+        return tables, guild_config_cols, row_counts
+
+    async def create_verified_backup(
+        self,
+        dest_path: str | Path,
+        *,
+        verify_exact_counts: bool = False,
+    ) -> Path:
+        """Cria e valida um snapshot consistente do banco usando a SQLite Online Backup API."""
+        if self.conn is None:
+            raise RuntimeError("Conexão com o banco de dados não inicializada.")
+
+        target_path = Path(dest_path)
+        if target_path.exists():
+            raise FileExistsError(f"Arquivo de backup já existe: {target_path.name}")
+
+        await self.conn.commit()
+        orig_tables, orig_gc_cols, orig_counts = await self._collect_db_snapshot_stats(
+            self.conn
+        )
+
+        created_file = False
+        backup_conn: aiosqlite.Connection | None = None
+        try:
+            backup_conn = await aiosqlite.connect(target_path)
+            created_file = True
+            await self.conn.backup(backup_conn)
+
+            async with backup_conn.execute("PRAGMA integrity_check") as cursor:
+                integrity_rows = await cursor.fetchall()
+            if len(integrity_rows) != 1 or str(integrity_rows[0][0]).lower() != "ok":
+                raise RuntimeError("Backup falhou no PRAGMA integrity_check.")
+
+            bk_tables, bk_gc_cols, bk_counts = await self._collect_db_snapshot_stats(
+                backup_conn
+            )
+            if not orig_tables.issubset(bk_tables):
+                raise RuntimeError("Backup não contém todas as tabelas esperadas.")
+            if bk_gc_cols != orig_gc_cols:
+                raise RuntimeError("Backup não preserva o schema esperado de guild_config.")
+            for table in orig_tables:
+                if bk_counts.get(table, -1) < 0:
+                    raise RuntimeError(f"Backup falhou ao ler a tabela '{table}'.")
+                if verify_exact_counts and bk_counts.get(table) != orig_counts.get(table):
+                    raise RuntimeError(
+                        f"Backup diverge na contagem da tabela '{table}'."
+                    )
+
+            await backup_conn.close()
+            backup_conn = None
+            return target_path
+        except Exception:
+            if backup_conn is not None:
+                await backup_conn.close()
+            if created_file and target_path.exists():
+                try:
+                    target_path.unlink()
+                except OSError:
+                    pass
+            raise
+
+    async def _create_and_verify_pre_migration_backup(self) -> Path | None:
+        """Cria e valida um backup online SQLite antes de uma migração destrutiva."""
+        assert self.conn is not None
+        if str(self.db_path) == ":memory:" or not self.db_path.exists():
+            return None
+
+        backup_path = self._next_pre_migration_backup_path()
+        return await self.create_verified_backup(
+            backup_path, verify_exact_counts=True
+        )
+
+    @staticmethod
+    def _build_staff_roles_migration_expr(existing_columns: set[str]) -> str:
+        """Monta expressão SQL preservando staff_role_ids preenchido ou convertendo cargo único."""
+        legacy_staff_cols = [
+            col for col in ("cargo_staff", "staff_role_id") if col in existing_columns
+        ]
+        if len(legacy_staff_cols) == 2:
+            legacy_val = "COALESCE(cargo_staff, staff_role_id)"
+        elif len(legacy_staff_cols) == 1:
+            legacy_val = legacy_staff_cols[0]
+        else:
+            legacy_val = None
+
+        if legacy_val is not None:
+            legacy_json = (
+                f"CASE WHEN {legacy_val} IS NOT NULL "
+                f"THEN '[' || {legacy_val} || ']' ELSE '[]' END"
+            )
+        else:
+            legacy_json = "'[]'"
+
+        if "staff_role_ids" in existing_columns:
+            return (
+                "CASE WHEN staff_role_ids IS NOT NULL "
+                "AND TRIM(staff_role_ids) NOT IN ('', '[]') "
+                f"THEN staff_role_ids ELSE {legacy_json} END"
+            )
+        return legacy_json
+
+    @classmethod
+    def _build_guild_config_migration_select(
+        cls, existing_columns: set[str]
+    ) -> tuple[list[str], list[str]]:
+        """Retorna (insert_cols, select_exprs) mapeando todos os 16 campos de guild_config."""
+        insert_cols: list[str] = []
+        select_exprs: list[str] = []
+
+        for col_name, _ in GUILD_CONFIG_COLUMNS:
+            insert_cols.append(col_name)
+            if col_name == "guild_id":
+                select_exprs.append("guild_id")
+            elif col_name in _LEGACY_CHANNEL_MAP:
+                old_col = _LEGACY_CHANNEL_MAP[col_name]
+                has_new = col_name in existing_columns
+                has_old = old_col in existing_columns
+                if has_new and has_old:
+                    select_exprs.append(f"COALESCE({col_name}, {old_col})")
+                elif has_new:
+                    select_exprs.append(col_name)
+                elif has_old:
+                    select_exprs.append(old_col)
+                else:
+                    select_exprs.append("NULL")
+            elif col_name == "staff_role_ids":
+                select_exprs.append(cls._build_staff_roles_migration_expr(existing_columns))
+            elif col_name in _TEXT_DEFAULT_COLUMNS:
+                default_literal = _TEXT_DEFAULT_COLUMNS[col_name]
+                if col_name in existing_columns:
+                    select_exprs.append(f"COALESCE({col_name}, {default_literal})")
+                else:
+                    select_exprs.append(default_literal)
+            elif col_name in _INT_DEFAULT_COLUMNS:
+                if col_name in existing_columns:
+                    select_exprs.append(f"COALESCE({col_name}, 0)")
+                else:
+                    select_exprs.append("0")
+            else:
+                select_exprs.append(col_name if col_name in existing_columns else "NULL")
+
+        return insert_cols, select_exprs
+
+    async def _rebuild_guild_config_table(self, existing_columns: set[str]) -> None:
+        """Reconstrói guild_config de forma atômica em transação explícita."""
+        assert self.conn is not None
+        insert_cols, select_exprs = self._build_guild_config_migration_select(
+            existing_columns
+        )
+        create_new_sql = _guild_config_create_sql("guild_config_new")
+        insert_sql = (
+            f"INSERT INTO guild_config_new ({', '.join(insert_cols)}) "
+            f"SELECT {', '.join(select_exprs)} FROM guild_config"
+        )
+
+        await self.conn.commit()
+        await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            await self.conn.execute("DROP TABLE IF EXISTS guild_config_new")
+            await self.conn.execute(create_new_sql)
+            await self.conn.execute(insert_sql)
+            await self.conn.execute("DROP TABLE guild_config")
+            await self.conn.execute("ALTER TABLE guild_config_new RENAME TO guild_config")
+            await self.conn.commit()
+        except Exception:
+            if self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
     async def init_db(self) -> None:
-        """Abre a conexão com o SQLite e cria as tabelas necessárias."""
+        """Abre a conexão com o SQLite e cria/migra as tabelas necessárias."""
         self.conn = await aiosqlite.connect(self.db_path)
         self.conn.row_factory = aiosqlite.Row
+        await self.conn.execute("PRAGMA busy_timeout = 5000")
 
+        guild_config_ddl = _guild_config_create_sql("guild_config", if_not_exists=True)
         await self.conn.executescript(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS warns (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER,
@@ -71,24 +338,7 @@ class Database:
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
 
-            CREATE TABLE IF NOT EXISTS guild_config (
-                guild_id INTEGER PRIMARY KEY,
-                canal_logs INTEGER,
-                categoria_tickets INTEGER,
-                staff_role_ids TEXT DEFAULT '[]',
-                canal_entrada INTEGER,
-                canal_saida INTEGER,
-                canal_punicoes INTEGER,
-                canal_armadilha INTEGER,
-                cargo_recrutados INTEGER,
-                cargo_aprendiz INTEGER,
-                cargo_samurai INTEGER,
-                rank_role_ids TEXT DEFAULT '{}',
-                canal_levelup INTEGER,
-                automod_anti_invite INTEGER DEFAULT 0,
-                automod_anti_flood INTEGER DEFAULT 0,
-                warn_escalation_enabled INTEGER DEFAULT 0
-            );
+            {guild_config_ddl};
 
             CREATE TABLE IF NOT EXISTS user_xp (
                 guild_id INTEGER NOT NULL,
@@ -122,122 +372,22 @@ class Database:
             """
         )
 
-        # Migração segura de esquemas antigos (cargo_staff único ou colunas em inglês)
+        # Migração segura de esquemas antigos (cargo_staff único, colunas em inglês ou obsoletas)
         async with self.conn.execute("PRAGMA table_info(guild_config)") as cursor:
-            existing_columns = {row["name"] for row in await cursor.fetchall()}
+            existing_columns = {str(row["name"]) for row in await cursor.fetchall()}
 
-        legacy_columns = {
-            "log_channel_id",
-            "ticket_category_id",
-            "staff_role_id",
-            "cargo_staff",
-            "welcome_channel_id",
-            "leave_channel_id",
-            "punishments_channel_id",
-        }
+        if existing_columns & LEGACY_GUILD_CONFIG_COLUMNS:
+            await self._create_and_verify_pre_migration_backup()
+            await self._rebuild_guild_config_table(existing_columns)
+            async with self.conn.execute("PRAGMA table_info(guild_config)") as cursor:
+                existing_columns = {str(row["name"]) for row in await cursor.fetchall()}
 
-        if existing_columns & legacy_columns:
-            channel_map = {
-                "canal_logs": "log_channel_id",
-                "categoria_tickets": "ticket_category_id",
-                "canal_entrada": "welcome_channel_id",
-                "canal_saida": "leave_channel_id",
-                "canal_punicoes": "punishments_channel_id",
-                "canal_armadilha": None,
-            }
-
-            select_exprs = ["guild_id"]
-            for new_col, old_col in channel_map.items():
-                if new_col in existing_columns and old_col and old_col in existing_columns:
-                    select_exprs.append(f"COALESCE({new_col}, {old_col}) AS {new_col}")
-                elif new_col in existing_columns:
-                    select_exprs.append(new_col)
-                elif old_col and old_col in existing_columns:
-                    select_exprs.append(f"{old_col} AS {new_col}")
-                else:
-                    select_exprs.append(f"NULL AS {new_col}")
-
-            # Converte cargo_staff / staff_role_id único para lista JSON em staff_role_ids
-            if "staff_role_ids" in existing_columns:
-                staff_expr = "COALESCE(staff_role_ids, '[]')"
-            elif "cargo_staff" in existing_columns and "staff_role_id" in existing_columns:
-                staff_expr = (
-                    "CASE WHEN COALESCE(cargo_staff, staff_role_id) IS NOT NULL "
-                    "THEN '[' || COALESCE(cargo_staff, staff_role_id) || ']' ELSE '[]' END"
-                )
-            elif "cargo_staff" in existing_columns:
-                staff_expr = (
-                    "CASE WHEN cargo_staff IS NOT NULL "
-                    "THEN '[' || cargo_staff || ']' ELSE '[]' END"
-                )
-            elif "staff_role_id" in existing_columns:
-                staff_expr = (
-                    "CASE WHEN staff_role_id IS NOT NULL "
-                    "THEN '[' || staff_role_id || ']' ELSE '[]' END"
-                )
-            else:
-                staff_expr = "'[]'"
-
-            select_exprs.append(f"{staff_expr} AS staff_role_ids")
-
-            await self.conn.executescript(
-                f"""
-                CREATE TABLE guild_config_new (
-                    guild_id INTEGER PRIMARY KEY,
-                    canal_logs INTEGER,
-                    categoria_tickets INTEGER,
-                    staff_role_ids TEXT DEFAULT '[]',
-                    canal_entrada INTEGER,
-                    canal_saida INTEGER,
-                    canal_punicoes INTEGER,
-                    canal_armadilha INTEGER,
-                    cargo_recrutados INTEGER,
-                    cargo_aprendiz INTEGER,
-                    cargo_samurai INTEGER,
-                    rank_role_ids TEXT DEFAULT '{{}}'
-                );
-                INSERT INTO guild_config_new (
-                    guild_id,
-                    canal_logs,
-                    categoria_tickets,
-                    canal_entrada,
-                    canal_saida,
-                    canal_punicoes,
-                    canal_armadilha,
-                    staff_role_ids
-                )
-                SELECT {", ".join(select_exprs)} FROM guild_config;
-                DROP TABLE guild_config;
-                ALTER TABLE guild_config_new RENAME TO guild_config;
-                """
-            )
-        else:
-            expected_columns = {
-                "canal_logs": "INTEGER",
-                "categoria_tickets": "INTEGER",
-                "staff_role_ids": "TEXT DEFAULT '[]'",
-                "canal_entrada": "INTEGER",
-                "canal_saida": "INTEGER",
-                "canal_punicoes": "INTEGER",
-                "canal_armadilha": "INTEGER",
-                "cargo_recrutados": "INTEGER",
-                "cargo_aprendiz": "INTEGER",
-                "cargo_samurai": "INTEGER",
-                "rank_role_ids": "TEXT DEFAULT '{}'",
-                "canal_levelup": "INTEGER",
-                "automod_anti_invite": "INTEGER DEFAULT 0",
-                "automod_anti_flood": "INTEGER DEFAULT 0",
-                "warn_escalation_enabled": "INTEGER DEFAULT 0",
-            }
-            for col, col_type in expected_columns.items():
-                if col not in existing_columns:
-                    await self.conn.execute(
-                        f"ALTER TABLE guild_config ADD COLUMN {col} {col_type}"
-                    )
-
-            if "canal_analise_divisao" in existing_columns:
+        for col_name, col_def in GUILD_CONFIG_COLUMNS:
+            if col_name == "guild_id":
+                continue
+            if col_name not in existing_columns:
                 await self.conn.execute(
-                    "ALTER TABLE guild_config DROP COLUMN canal_analise_divisao"
+                    f"ALTER TABLE guild_config ADD COLUMN {col_name} {col_def}"
                 )
 
         await self.conn.commit()

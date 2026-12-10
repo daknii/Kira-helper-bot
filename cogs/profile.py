@@ -13,7 +13,13 @@ from discord.ext import commands
 
 from cogs.leveling import xp_for_next_level
 from database.db import Database
-from utils.profile_card import ProfileCardData, fetch_image_bytes, render_profile_card
+from utils.profile_card import (
+    ProfileCardData,
+    create_safe_http_session,
+    fetch_image_bytes,
+    render_profile_card,
+    validate_static_https_url,
+)
 
 if TYPE_CHECKING:
     from main import KiraBot
@@ -174,12 +180,10 @@ class ProfileEditModal(discord.ui.Modal, title="editar perfil"):
             return
 
         banner_url = self.banner_input.value.strip()
-        if banner_url and not (
-            banner_url.startswith("http://") or banner_url.startswith("https://")
-        ):
+        if banner_url and validate_static_https_url(banner_url) is None:
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    description="url de banner inválida. informe um link iniciado por `http://` ou `https://`.",
+                    description="url de banner inválida. informe um link público iniciado por `https://`.",
                     color=DEFAULT_COLOR,
                 ),
                 ephemeral=True,
@@ -218,7 +222,7 @@ class Profile(commands.Cog):
         self._http_session: aiohttp.ClientSession | None = None
 
     async def cog_load(self) -> None:
-        self._http_session = aiohttp.ClientSession()
+        self._http_session = create_safe_http_session()
 
     async def cog_unload(self) -> None:
         if self._http_session is not None and not self._http_session.closed:
@@ -227,7 +231,7 @@ class Profile(commands.Cog):
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._http_session is None or self._http_session.closed:
-            self._http_session = aiohttp.ClientSession()
+            self._http_session = create_safe_http_session()
         return self._http_session
 
     async def _is_staff(self, interaction: discord.Interaction) -> bool:

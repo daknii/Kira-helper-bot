@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import logging
 import re
+import tempfile
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import discord
@@ -11,6 +14,7 @@ from discord.ext import commands
 if TYPE_CHECKING:
     from main import KiraBot
 
+logger = logging.getLogger("kira_bot.setup")
 DEFAULT_COLOR = 0x2B2D31
 HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
@@ -631,12 +635,10 @@ class Setup(commands.Cog):
 
         await interaction.response.defer(ephemeral=True)
 
-        if self.bot.db.conn is not None:
-            await self.bot.db.conn.commit()
-            await self.bot.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-
         db_path = self.bot.db.db_path
-        if not db_path.exists():
+        if self.bot.db.conn is None or (
+            str(db_path) != ":memory:" and not db_path.exists()
+        ):
             await interaction.followup.send(
                 embed=discord.Embed(
                     description=f"arquivo `{db_path.name}` não encontrado.",
@@ -650,10 +652,30 @@ class Setup(commands.Cog):
         timestamp_str = now.strftime("%d/%m/%Y às %H:%M:%S")
 
         try:
-            await interaction.user.send(
-                content=f"backup do banco de dados (`bot.db`) gerado em **{timestamp_str}**.",
-                file=discord.File(str(db_path), filename="bot.db"),
-            )
+            with tempfile.TemporaryDirectory(prefix="kira-backup-") as tmp_dir:
+                snapshot_path = Path(tmp_dir) / "bot.db"
+                try:
+                    await self.bot.db.create_verified_backup(snapshot_path)
+                except Exception:
+                    logger.exception("Falha ao gerar backup verificado do banco de dados.")
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            description="não foi possível gerar um backup íntegro do banco de dados.",
+                            color=DEFAULT_COLOR,
+                        ),
+                        ephemeral=True,
+                    )
+                    return
+
+                with snapshot_path.open("rb") as fp:
+                    discord_file = discord.File(fp, filename="bot.db")
+                    try:
+                        await interaction.user.send(
+                            content=f"backup do banco de dados (`bot.db`) gerado em **{timestamp_str}**.",
+                            file=discord_file,
+                        )
+                    finally:
+                        discord_file.close()
         except discord.Forbidden:
             await interaction.followup.send(
                 embed=discord.Embed(
@@ -670,6 +692,16 @@ class Setup(commands.Cog):
             await interaction.followup.send(
                 embed=discord.Embed(
                     description="ocorreu um erro ao enviar o arquivo de backup pelo Discord.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+        except OSError:
+            logger.exception("Falha ao criar diretório temporário ou ler arquivo de backup.")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    description="não foi possível preparar o arquivo temporário de backup.",
                     color=DEFAULT_COLOR,
                 ),
                 ephemeral=True,

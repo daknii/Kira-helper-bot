@@ -91,6 +91,66 @@ _ensure_discord_runtime_attrs()
 from cogs.moderation import Moderation, deduplicate_members  # noqa: E402
 
 
+class _FakeMember(discord.Member):  # type: ignore[misc]
+    """Test double compatible with both real discord.Member and the fallback stub."""
+
+    def __init__(
+        self,
+        member_id: int,
+        *,
+        name: str | None = None,
+        top_role: int = 10,
+        bot: bool = False,
+        admin: bool = False,
+    ) -> None:
+        self._id = member_id
+        self._name = name or f"user{member_id}"
+        self._mention = f"<@{member_id}>"
+        self._top_role = top_role
+        self._bot = bot
+        self._roles: list[object] = []
+        self._guild_permissions = SimpleNamespace(
+            administrator=admin,
+            moderate_members=admin,
+            kick_members=admin,
+            ban_members=admin,
+        )
+        self.send = AsyncMock()
+        self.kick = AsyncMock()
+        self.ban = AsyncMock()
+
+    @property
+    def id(self) -> int:
+        return self._id
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def mention(self) -> str:
+        return self._mention
+
+    @property
+    def top_role(self) -> int:
+        return self._top_role
+
+    @property
+    def bot(self) -> bool:
+        return self._bot
+
+    @property
+    def roles(self) -> list[object]:
+        return self._roles
+
+    @property
+    def guild_permissions(self) -> SimpleNamespace:
+        return self._guild_permissions
+
+    def __str__(self) -> str:
+        return self._name
+
+
 def _make_member(
     member_id: int,
     *,
@@ -99,28 +159,13 @@ def _make_member(
     bot: bool = False,
     admin: bool = False,
 ) -> object:
-    class _FakeMember(discord.Member):  # type: ignore[misc]
-        def __init__(self) -> None:
-            self.id = member_id
-            self.name = name or f"user{member_id}"
-            self.mention = f"<@{member_id}>"
-            self.top_role = top_role
-            self.bot = bot
-            self.roles: list[object] = []
-            self.guild_permissions = SimpleNamespace(
-                administrator=admin,
-                moderate_members=admin,
-                kick_members=admin,
-                ban_members=admin,
-            )
-            self.send = AsyncMock()
-            self.kick = AsyncMock()
-            self.ban = AsyncMock()
-
-        def __str__(self) -> str:
-            return self.name
-
-    return _FakeMember()
+    return _FakeMember(
+        member_id,
+        name=name,
+        top_role=top_role,
+        bot=bot,
+        admin=admin,
+    )
 
 
 def _make_interaction(guild: object, moderator: object) -> object:
