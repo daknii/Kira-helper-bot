@@ -7,10 +7,15 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.discord_helpers import (
+    DEFAULT_COLOR,
+    is_staff_member,
+    send_log,
+    send_punishment,
+)
+
 if TYPE_CHECKING:
     from main import KiraBot
-
-DEFAULT_COLOR = 0x2B2D31
 
 
 def deduplicate_members(
@@ -39,20 +44,12 @@ class Moderation(commands.Cog):
         native_perm: str,
     ) -> bool:
         """Verifica se o usuário possui a permissão nativa do Discord ou o cargo staff."""
-        guild = interaction.guild
-        member = interaction.user
-        if guild is None or not isinstance(member, discord.Member):
-            return False
-
-        perms = member.guild_permissions
-        if perms.administrator or getattr(perms, native_perm, False):
-            return True
-
-        staff_ids = await self.bot.db.get_staff_roles(guild.id)
-        if staff_ids and any(role.id in staff_ids for role in member.roles):
-            return True
-
-        return False
+        return await is_staff_member(
+            self.bot.db,
+            interaction.guild,
+            interaction.user,
+            native_perm=native_perm,
+        )
 
     def _check_hierarchy(
         self,
@@ -75,22 +72,7 @@ class Moderation(commands.Cog):
 
     async def _send_log(self, guild: discord.Guild, embed: discord.Embed) -> None:
         """Envia o embed de auditoria no canal_logs configurado em guild_config."""
-        config = await self.bot.db.get_guild_config(guild.id)
-        if not config or not config["canal_logs"]:
-            return
-
-        log_channel = guild.get_channel(config["canal_logs"])
-        if not isinstance(log_channel, discord.TextChannel):
-            return
-
-        embed.timestamp = datetime.now(timezone.utc)
-        if not embed.footer.text:
-            embed.set_footer(text=guild.name.lower())
-
-        try:
-            await log_channel.send(embed=embed)
-        except (discord.Forbidden, discord.HTTPException):
-            pass
+        await send_log(self.bot.db, guild, embed)
 
     async def _send_punishment(
         self,
@@ -103,39 +85,15 @@ class Moderation(commands.Cog):
         duration: str | None = None,
     ) -> None:
         """Envia um embed resumido no canal público de punições."""
-        config = await self.bot.db.get_guild_config(guild.id)
-        if not config or not config["canal_punicoes"]:
-            return
-
-        channel = guild.get_channel(config["canal_punicoes"])
-        if not isinstance(channel, discord.TextChannel):
-            return
-
-        lines = [
-            f"membro · {target_text}",
-            f"punição · `{action}`",
-        ]
-        if duration:
-            lines.append(f"duração · `{duration}`")
-        lines.extend(
-            [
-                f"motivo · {reason}",
-                f"moderador · {moderator.mention}",
-            ]
+        await send_punishment(
+            self.bot.db,
+            guild,
+            target_text=target_text,
+            action=action,
+            reason=reason,
+            moderator_text=moderator.mention,
+            duration=duration,
         )
-
-        embed = discord.Embed(
-            title="registro de punição",
-            description="\n".join(lines),
-            color=DEFAULT_COLOR,
-            timestamp=datetime.now(timezone.utc),
-        )
-        embed.set_footer(text=guild.name.lower())
-
-        try:
-            await channel.send(embed=embed)
-        except (discord.Forbidden, discord.HTTPException):
-            pass
 
     @staticmethod
     def _error_embed(message: str) -> discord.Embed:

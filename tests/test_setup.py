@@ -168,5 +168,78 @@ class TestBackupDbCommand(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("No space", embed.description)
 
 
+class TestSyncCommand(unittest.IsolatedAsyncioTestCase):
+    async def _invoke_sync(self, cog: Setup, interaction: object, escopo=None) -> None:
+        await cog.sync_commands.callback(cog, interaction, escopo)  # type: ignore[arg-type]
+
+    def _make_interaction(self, *, guild=None) -> SimpleNamespace:
+        return SimpleNamespace(
+            guild=guild,
+            user=SimpleNamespace(id=1),
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+
+    async def test_rejects_non_owner(self) -> None:
+        tree = SimpleNamespace(sync=AsyncMock(), copy_global_to=AsyncMock())
+        bot = SimpleNamespace(is_owner=AsyncMock(return_value=False), tree=tree)
+        cog = Setup(bot)  # type: ignore[arg-type]
+        interaction = self._make_interaction(guild=SimpleNamespace(id=10, name="GuildA"))
+
+        await self._invoke_sync(cog, interaction)
+
+        interaction.response.send_message.assert_awaited_once()
+        tree.sync.assert_not_awaited()
+
+    async def test_servidor_scope_syncs_only_current_guild_not_global(self) -> None:
+        guild = SimpleNamespace(id=10, name="GuildA")
+        copied: list[object] = []
+        tree = SimpleNamespace(
+            copy_global_to=lambda *, guild: copied.append(guild),
+            sync=AsyncMock(return_value=[object(), object(), object()]),
+        )
+        bot = SimpleNamespace(is_owner=AsyncMock(return_value=True), tree=tree)
+        cog = Setup(bot)  # type: ignore[arg-type]
+        interaction = self._make_interaction(guild=guild)
+
+        choice = discord.app_commands.Choice(name="servidor", value="servidor")
+        await self._invoke_sync(cog, interaction, choice)
+
+        self.assertEqual(copied, [guild])
+        tree.sync.assert_awaited_once_with(guild=guild)
+        interaction.followup.send.assert_awaited_once()
+        embed = interaction.followup.send.await_args.kwargs["embed"]
+        self.assertIn("3", embed.description)
+        self.assertIn("guilda", embed.description)
+
+    async def test_servidor_scope_in_dm_is_rejected(self) -> None:
+        tree = SimpleNamespace(sync=AsyncMock(), copy_global_to=AsyncMock())
+        bot = SimpleNamespace(is_owner=AsyncMock(return_value=True), tree=tree)
+        cog = Setup(bot)  # type: ignore[arg-type]
+        interaction = self._make_interaction(guild=None)
+
+        choice = discord.app_commands.Choice(name="servidor", value="servidor")
+        await self._invoke_sync(cog, interaction, choice)
+
+        interaction.response.send_message.assert_awaited_once()
+        tree.sync.assert_not_awaited()
+
+    async def test_global_scope_syncs_globally(self) -> None:
+        tree = SimpleNamespace(
+            copy_global_to=AsyncMock(),
+            sync=AsyncMock(return_value=[object()]),
+        )
+        bot = SimpleNamespace(is_owner=AsyncMock(return_value=True), tree=tree)
+        cog = Setup(bot)  # type: ignore[arg-type]
+        interaction = self._make_interaction(guild=SimpleNamespace(id=10, name="GuildA"))
+
+        choice = discord.app_commands.Choice(name="global", value="global")
+        await self._invoke_sync(cog, interaction, choice)
+
+        tree.copy_global_to.assert_not_called()
+        tree.sync.assert_awaited_once_with()
+        interaction.followup.send.assert_awaited_once()
+
+
 if __name__ == "__main__":
     unittest.main()

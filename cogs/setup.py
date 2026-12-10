@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -11,22 +10,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.discord_helpers import DEFAULT_COLOR, parse_hex_color
+
 if TYPE_CHECKING:
     from main import KiraBot
 
 logger = logging.getLogger("kira_bot.setup")
-DEFAULT_COLOR = 0x2B2D31
-HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
-
-
-def parse_hex_color(value: str | None) -> int | None:
-    """Converte uma cor hexadecimal em inteiro, ou retorna DEFAULT_COLOR se vazio."""
-    if not value or not value.strip():
-        return DEFAULT_COLOR
-    match = HEX_COLOR_RE.match(value.strip())
-    if not match:
-        return None
-    return int(match.group(1), 16)
 
 
 class EmbedBuilderModal(discord.ui.Modal, title="criar embed"):
@@ -711,6 +700,64 @@ class Setup(commands.Cog):
         await interaction.followup.send(
             embed=discord.Embed(
                 description=f"backup de `{db_path.name}` enviado no seu privado ({timestamp_str}).",
+                color=DEFAULT_COLOR,
+            ),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="sync",
+        description="sincroniza os slash commands manualmente (apenas dono do bot).",
+    )
+    @app_commands.describe(
+        escopo="sincronizar apenas neste servidor ou globalmente",
+    )
+    @app_commands.choices(
+        escopo=[
+            app_commands.Choice(name="servidor", value="servidor"),
+            app_commands.Choice(name="global", value="global"),
+        ]
+    )
+    async def sync_commands(
+        self,
+        interaction: discord.Interaction,
+        escopo: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if not await self.bot.is_owner(interaction.user):
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description="acesso negado. apenas o dono da aplicação pode usar este comando.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        scope = escopo.value if escopo is not None else "servidor"
+        if scope == "servidor" and interaction.guild is None:
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description="o escopo `servidor` só pode ser usado dentro de um servidor.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        if scope == "servidor":
+            assert interaction.guild is not None
+            self.bot.tree.copy_global_to(guild=interaction.guild)
+            synced = await self.bot.tree.sync(guild=interaction.guild)
+            target_label = f"servidor `{interaction.guild.name.lower()}`"
+        else:
+            synced = await self.bot.tree.sync()
+            target_label = "escopo `global`"
+
+        await interaction.followup.send(
+            embed=discord.Embed(
+                description=f"`{len(synced)}` comando(s) sincronizado(s) em {target_label}.",
                 color=DEFAULT_COLOR,
             ),
             ephemeral=True,

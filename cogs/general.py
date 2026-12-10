@@ -4,8 +4,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-
-DEFAULT_COLOR = 0x2B2D31
+from utils.discord_helpers import DEFAULT_COLOR
 
 
 class General(commands.Cog):

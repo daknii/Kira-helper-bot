@@ -16,13 +16,13 @@ from cogs.tickets import (
     TicketOpenView,
 )
 from database.db import Database
+from utils.discord_helpers import DEFAULT_COLOR
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
 )
 logger = logging.getLogger("kira_bot")
-DEFAULT_COLOR = 0x2B2D31
 
 
 def _safe_log(level: int, msg: str, *args: object, exc_info: object = None) -> None:
@@ -170,6 +170,83 @@ async def handle_app_command_error(
         )
 
 
+_TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def parse_sync_config(
+    env: dict[str, str] | None = None,
+) -> tuple[bool, int | None, bool, bool]:
+    """Lê SYNC_COMMANDS_ON_STARTUP e SYNC_GUILD_ID.
+
+    Retorna (enabled, guild_id, invalid_enabled, invalid_guild_id).
+    """
+    source = os.environ if env is None else env
+    raw_enabled = (source.get("SYNC_COMMANDS_ON_STARTUP") or "").strip().lower()
+    if not raw_enabled or raw_enabled in _TRUE_ENV_VALUES:
+        enabled = True
+        invalid_enabled = False
+    elif raw_enabled in _FALSE_ENV_VALUES:
+        enabled = False
+        invalid_enabled = False
+    else:
+        enabled = False
+        invalid_enabled = True
+
+    raw_guild = (source.get("SYNC_GUILD_ID") or "").strip()
+    if not raw_guild:
+        return enabled, None, invalid_enabled, False
+
+    if not (raw_guild.isascii() and raw_guild.isdigit()):
+        return enabled, None, invalid_enabled, True
+
+    guild_id = int(raw_guild)
+    if guild_id <= 0:
+        return enabled, None, invalid_enabled, True
+
+    return enabled, guild_id, invalid_enabled, False
+
+
+async def sync_command_tree(
+    tree: app_commands.CommandTree,
+    env: dict[str, str] | None = None,
+) -> list[app_commands.AppCommand]:
+    """Sincroniza a árvore de Slash Commands conforme configuração de ambiente."""
+    enabled, guild_id, invalid_enabled, invalid_guild_id = parse_sync_config(env)
+    if invalid_enabled:
+        logger.warning(
+            "SYNC_COMMANDS_ON_STARTUP inválido; sincronização ignorada para evitar fallback global acidental."
+        )
+        return []
+
+    if not enabled:
+        logger.info(
+            "Sincronização automática de Slash Commands desativada (SYNC_COMMANDS_ON_STARTUP=false)."
+        )
+        return []
+
+    if invalid_guild_id:
+        logger.warning(
+            "SYNC_GUILD_ID inválido; sincronização ignorada para evitar fallback global acidental."
+        )
+        return []
+
+    if guild_id is not None:
+        guild_obj = discord.Object(id=guild_id)
+        tree.copy_global_to(guild=guild_obj)
+        synced = await tree.sync(guild=guild_obj)
+        logger.info(
+            "Árvore de comandos sincronizada na guild %s (%d comando(s)).",
+            guild_id,
+            len(synced),
+        )
+        return synced
+
+    synced = await tree.sync()
+    logger.info("Árvore de comandos sincronizada globalmente (%d comando(s)).", len(synced))
+    return synced
+
+
 class KiraBot(commands.Bot):
     """Subclasse principal do bot com suporte a Slash Commands, Cogs e SQLite assíncrono."""
 
@@ -207,9 +284,8 @@ class KiraBot(commands.Bot):
         self.add_view(TicketCloseView())
         logger.info("Views persistentes registradas com sucesso.")
 
-        # 4. Sincroniza a árvore de Slash Commands
-        synced = await self.tree.sync()
-        logger.info("Árvore de comandos sincronizada (%d comando(s)).", len(synced))
+        # 4. Sincroniza a árvore de Slash Commands conforme variáveis de ambiente
+        await sync_command_tree(self.tree)
 
     async def on_ready(self) -> None:
         if self.user:

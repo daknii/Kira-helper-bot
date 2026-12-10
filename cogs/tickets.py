@@ -10,10 +10,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.discord_helpers import DEFAULT_COLOR, is_staff_member, send_log
+
 if TYPE_CHECKING:
     from main import KiraBot
 
-DEFAULT_COLOR = 0x2B2D31
 TOPIC_USER_RE = re.compile(r"user_id:(\d+)")
 TOPIC_DIVISION_RE = re.compile(r"divisao:(aprendiz|samurai)")
 CHANNEL_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -108,12 +109,10 @@ async def _close_ticket_channel(interaction: discord.Interaction) -> None:
     bot = cast("KiraBot", interaction.client)
     member = interaction.user
     allowed = member.id == owner_id
-    if isinstance(member, discord.Member) and not allowed:
-        if member.guild_permissions.manage_channels:
-            allowed = True
-        else:
-            staff_ids = await bot.db.get_staff_roles(guild.id)
-            allowed = any(role.id in staff_ids for role in member.roles)
+    if not allowed:
+        allowed = await is_staff_member(
+            bot.db, guild, member, native_perm="manage_channels"
+        )
     if not allowed:
         await interaction.response.send_message(
             embed=discord.Embed(
@@ -292,12 +291,7 @@ class DivisionTicketControlView(discord.ui.View):
             return
 
         bot = cast("KiraBot", interaction.client)
-        staff_ids = await bot.db.get_staff_roles(guild.id)
-        is_staff = (
-            evaluator.guild_permissions.administrator
-            or evaluator.guild_permissions.manage_roles
-            or any(role.id in staff_ids for role in evaluator.roles)
-        )
+        is_staff = await is_staff_member(bot.db, guild, evaluator)
         if not is_staff:
             await interaction.response.send_message(
                 embed=discord.Embed(
@@ -466,29 +460,21 @@ class DivisionTicketControlView(discord.ui.View):
                 except (discord.Forbidden, discord.HTTPException):
                     pass
 
-            if config and config["canal_logs"]:
-                log_channel = guild.get_channel(config["canal_logs"])
-                if isinstance(log_channel, discord.TextChannel):
-                    log_lines = [
-                        f"divisão · **{division_label}**",
-                        f"resultado · **{status_text}**",
-                        f"membro · <@{owner_id}> (`{owner_id}`)",
-                        f"avaliador · {evaluator.mention} (`{evaluator.id}`)",
-                        f"canal · `#{channel.name}`",
-                    ]
-                    if role_line:
-                        log_lines.insert(2, role_line)
-                    log_embed = discord.Embed(
-                        title=f"teste de divisão · {status_text}",
-                        description="\n".join(log_lines),
-                        color=DEFAULT_COLOR,
-                        timestamp=datetime.now(timezone.utc),
-                    )
-                    log_embed.set_footer(text=guild.name.lower())
-                    try:
-                        await log_channel.send(embed=log_embed)
-                    except (discord.Forbidden, discord.HTTPException):
-                        pass
+            log_lines = [
+                f"divisão · **{division_label}**",
+                f"resultado · **{status_text}**",
+                f"membro · <@{owner_id}> (`{owner_id}`)",
+                f"avaliador · {evaluator.mention} (`{evaluator.id}`)",
+                f"canal · `#{channel.name}`",
+            ]
+            if role_line:
+                log_lines.insert(2, role_line)
+            log_embed = discord.Embed(
+                title=f"teste de divisão · {status_text}",
+                description="\n".join(log_lines),
+                color=DEFAULT_COLOR,
+            )
+            await send_log(bot.db, guild, log_embed, config=config)
         finally:
             _evaluating_channels.discard(channel.id)
 

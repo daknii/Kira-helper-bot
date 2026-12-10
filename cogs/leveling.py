@@ -10,10 +10,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.discord_helpers import DEFAULT_COLOR, is_staff_member
+
 if TYPE_CHECKING:
     from main import KiraBot
 
-DEFAULT_COLOR = 0x2B2D31
 XP_COOLDOWN_SECONDS = 60.0
 XP_MIN_GAIN = 15
 XP_MAX_GAIN = 25
@@ -112,14 +113,9 @@ class Leveling(commands.Cog):
         self._last_prune = now
 
     async def _is_staff(self, interaction: discord.Interaction) -> bool:
-        guild = interaction.guild
-        member = interaction.user
-        if guild is None or not isinstance(member, discord.Member):
-            return False
-        if member.guild_permissions.administrator or member.guild_permissions.manage_guild:
-            return True
-        staff_ids = await self.bot.db.get_staff_roles(guild.id)
-        return any(role.id in staff_ids for role in member.roles)
+        return await is_staff_member(
+            self.bot.db, interaction.guild, interaction.user
+        )
 
     async def _notify_level_up(
         self,

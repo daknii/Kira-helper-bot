@@ -552,7 +552,7 @@ async def fetch_image_bytes(
 
 
 def render_profile_card(data: ProfileCardData) -> io.BytesIO:
-    """Renderiza o card de perfil em PNG (900x420) com estética minimalista escura."""
+    """Renderiza o card de perfil em PNG (900x470) com estética minimalista escura."""
     accent_rgb = _hex_to_rgb(data.accent_hex)
     accent_rgba = (*accent_rgb, 255)
 

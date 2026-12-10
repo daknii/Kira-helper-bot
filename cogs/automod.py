@@ -10,10 +10,16 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.discord_helpers import (
+    DEFAULT_COLOR,
+    is_staff_member,
+    send_log,
+    send_punishment,
+)
+
 if TYPE_CHECKING:
     from main import KiraBot
 
-DEFAULT_COLOR = 0x2B2D31
 INVITE_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/[A-Za-z0-9-]+",
     re.IGNORECASE,
@@ -61,19 +67,7 @@ class AutoMod(commands.Cog):
         self._last_prune = now
 
     async def _send_log(self, guild: discord.Guild, config: object, embed: discord.Embed) -> None:
-        log_channel_id = config["canal_logs"]  # type: ignore[index]
-        if not log_channel_id:
-            return
-        channel = guild.get_channel(log_channel_id)
-        if not isinstance(channel, discord.TextChannel):
-            return
-        embed.timestamp = datetime.now(timezone.utc)
-        if not embed.footer.text:
-            embed.set_footer(text=guild.name.lower())
-        try:
-            await channel.send(embed=embed)
-        except (discord.Forbidden, discord.HTTPException):
-            pass
+        await send_log(self.bot.db, guild, embed, config=config)
 
     async def _send_punishment(
         self,
@@ -85,38 +79,17 @@ class AutoMod(commands.Cog):
         reason: str,
         duration: str | None = None,
     ) -> None:
-        pun_channel_id = config["canal_punicoes"]  # type: ignore[index]
-        if not pun_channel_id:
-            return
-        channel = guild.get_channel(pun_channel_id)
-        if not isinstance(channel, discord.TextChannel):
-            return
-
         moderator_text = guild.me.mention if guild.me else "automático"
-        lines = [
-            f"membro · {target_text}",
-            f"punição · `{action}`",
-        ]
-        if duration:
-            lines.append(f"duração · `{duration}`")
-        lines.extend(
-            [
-                f"motivo · {reason}",
-                f"moderador · {moderator_text}",
-            ]
+        await send_punishment(
+            self.bot.db,
+            guild,
+            target_text=target_text,
+            action=action,
+            reason=reason,
+            moderator_text=moderator_text,
+            duration=duration,
+            config=config,
         )
-
-        embed = discord.Embed(
-            title="registro de punição",
-            description="\n".join(lines),
-            color=DEFAULT_COLOR,
-            timestamp=datetime.now(timezone.utc),
-        )
-        embed.set_footer(text=guild.name.lower())
-        try:
-            await channel.send(embed=embed)
-        except (discord.Forbidden, discord.HTTPException):
-            pass
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -148,9 +121,10 @@ class AutoMod(commands.Cog):
         if trap_id and (message.channel.id == trap_id or parent_id == trap_id):
             return
 
-        # Cargos staff são imunes
-        staff_ids = self.bot.db.parse_staff_roles(config["staff_role_ids"])
-        if staff_ids and any(role.id in staff_ids for role in member.roles):
+        # Dono do servidor, administradores e cargos staff são imunes
+        if await is_staff_member(
+            self.bot.db, guild, member, allow_owner=True, config=config
+        ):
             return
 
         # 1. Anti-convite

@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, patch
 import discord
 from discord import app_commands
 
-from main import KiraBot, handle_app_command_error
+from main import (
+    KiraBot,
+    handle_app_command_error,
+    parse_sync_config,
+    sync_command_tree,
+)
 
 
 async def _noop_callback(interaction: discord.Interaction) -> None:
@@ -160,6 +165,115 @@ class TestGlobalAppCommandErrorHandler(unittest.IsolatedAsyncioTestCase):
     def test_kira_bot_registers_global_tree_error_handler(self) -> None:
         bot = KiraBot()
         self.assertIs(bot.tree.on_error, handle_app_command_error)
+
+
+class TestCommandTreeSyncConfig(unittest.IsolatedAsyncioTestCase):
+    def test_parse_sync_config_modes(self) -> None:
+        self.assertEqual(parse_sync_config({}), (True, None, False, False))
+        self.assertEqual(
+            parse_sync_config({"SYNC_COMMANDS_ON_STARTUP": ""}),
+            (True, None, False, False),
+        )
+        self.assertEqual(
+            parse_sync_config({"SYNC_COMMANDS_ON_STARTUP": "YES"}),
+            (True, None, False, False),
+        )
+        self.assertEqual(
+            parse_sync_config({"SYNC_COMMANDS_ON_STARTUP": "false"}),
+            (False, None, False, False),
+        )
+        self.assertEqual(
+            parse_sync_config({"SYNC_COMMANDS_ON_STARTUP": "flase"}),
+            (False, None, True, False),
+        )
+        self.assertEqual(
+            parse_sync_config({"SYNC_GUILD_ID": "123456789"}),
+            (True, 123456789, False, False),
+        )
+        self.assertEqual(
+            parse_sync_config({"SYNC_GUILD_ID": "not-a-number"}),
+            (True, None, False, True),
+        )
+        self.assertEqual(
+            parse_sync_config({"SYNC_GUILD_ID": "123_456"}),
+            (True, None, False, True),
+        )
+        self.assertEqual(
+            parse_sync_config({"SYNC_GUILD_ID": "0"}),
+            (True, None, False, True),
+        )
+        self.assertEqual(
+            parse_sync_config({"SYNC_GUILD_ID": "-42"}),
+            (True, None, False, True),
+        )
+
+    async def test_invalid_sync_enabled_value_logs_warning_and_skips_sync(self) -> None:
+        tree = SimpleNamespace(
+            sync=AsyncMock(return_value=[]),
+            copy_global_to=AsyncMock(),
+        )
+        with self.assertLogs("kira_bot", level="WARNING") as cm:
+            result = await sync_command_tree(
+                tree, {"SYNC_COMMANDS_ON_STARTUP": "flase"}  # type: ignore[arg-type]
+            )
+        self.assertEqual(result, [])
+        tree.sync.assert_not_awaited()
+        self.assertTrue(
+            any("SYNC_COMMANDS_ON_STARTUP inválido" in line for line in cm.output)
+        )
+
+    async def test_sync_disabled_performs_zero_sync_calls(self) -> None:
+        """Confirms SYNC_COMMANDS_ON_STARTUP=false does not register any commands (including /sync)."""
+        tree = SimpleNamespace(
+            sync=AsyncMock(return_value=[]),
+            copy_global_to=AsyncMock(),
+        )
+        with self.assertLogs("kira_bot", level="INFO"):
+            result = await sync_command_tree(
+                tree, {"SYNC_COMMANDS_ON_STARTUP": "false"}  # type: ignore[arg-type]
+            )
+        self.assertEqual(result, [])
+        tree.sync.assert_not_awaited()
+
+    async def test_invalid_guild_id_skips_sync_without_global_fallback(self) -> None:
+        tree = SimpleNamespace(
+            sync=AsyncMock(return_value=[]),
+            copy_global_to=AsyncMock(),
+        )
+        with self.assertLogs("kira_bot", level="WARNING") as cm:
+            result = await sync_command_tree(
+                tree, {"SYNC_GUILD_ID": "invalid_id"}  # type: ignore[arg-type]
+            )
+        self.assertEqual(result, [])
+        tree.sync.assert_not_awaited()
+        self.assertTrue(any("SYNC_GUILD_ID inválido" in line for line in cm.output))
+
+    async def test_valid_guild_id_syncs_only_that_guild(self) -> None:
+        copied_guilds: list[object] = []
+        tree = SimpleNamespace(
+            copy_global_to=lambda *, guild: copied_guilds.append(guild),
+            sync=AsyncMock(return_value=[object(), object()]),
+        )
+        with self.assertLogs("kira_bot", level="INFO"):
+            result = await sync_command_tree(
+                tree, {"SYNC_GUILD_ID": "987654321"}  # type: ignore[arg-type]
+            )
+        self.assertEqual(len(result), 2)
+        self.assertEqual(len(copied_guilds), 1)
+        self.assertEqual(getattr(copied_guilds[0], "id", None), 987654321)
+        tree.sync.assert_awaited_once()
+        sync_kwargs = tree.sync.await_args.kwargs
+        self.assertEqual(sync_kwargs["guild"].id, 987654321)
+
+    async def test_default_env_syncs_globally(self) -> None:
+        tree = SimpleNamespace(
+            sync=AsyncMock(return_value=[object()]),
+            copy_global_to=AsyncMock(),
+        )
+        with self.assertLogs("kira_bot", level="INFO"):
+            result = await sync_command_tree(tree, {})  # type: ignore[arg-type]
+        self.assertEqual(len(result), 1)
+        tree.sync.assert_awaited_once_with()
 
 
 if __name__ == "__main__":

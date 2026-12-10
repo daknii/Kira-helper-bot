@@ -7,10 +7,16 @@ from typing import TYPE_CHECKING
 import discord
 from discord.ext import commands
 
+from utils.discord_helpers import (
+    DEFAULT_COLOR,
+    is_staff_member,
+    send_log,
+    send_punishment,
+)
+
 if TYPE_CHECKING:
     from main import KiraBot
 
-DEFAULT_COLOR = 0x2B2D31
 TRAP_BAN_REASON = "enviou mensagem no canal armadilha (anti-spam)"
 TRAP_DELETE_MESSAGE_SECONDS = 86400  # apaga mensagens das últimas 24h
 
@@ -32,54 +38,30 @@ class Events(commands.Cog):
         channel: discord.abc.GuildChannel | discord.Thread,
     ) -> None:
         """Envia o registro do banimento automático nos canais de logs e punições."""
-        now = datetime.now(timezone.utc)
+        log_embed = discord.Embed(
+            title="log · ban (armadilha)",
+            description="\n".join(
+                [
+                    f"membro · `{member}` (`{member.id}`)",
+                    f"canal · {channel.mention} (`{channel.id}`)",
+                    f"motivo · {TRAP_BAN_REASON}",
+                    "mensagens apagadas · `1 dia(s)`",
+                ]
+            ),
+            color=DEFAULT_COLOR,
+        )
+        await send_log(self.bot.db, guild, log_embed, config=config)
 
-        log_channel_id = config["canal_logs"]  # type: ignore[index]
-        if log_channel_id:
-            log_channel = guild.get_channel(log_channel_id)
-            if isinstance(log_channel, discord.TextChannel):
-                log_embed = discord.Embed(
-                    title="log · ban (armadilha)",
-                    description="\n".join(
-                        [
-                            f"membro · `{member}` (`{member.id}`)",
-                            f"canal · {channel.mention} (`{channel.id}`)",
-                            f"motivo · {TRAP_BAN_REASON}",
-                            "mensagens apagadas · `1 dia(s)`",
-                        ]
-                    ),
-                    color=DEFAULT_COLOR,
-                    timestamp=now,
-                )
-                log_embed.set_footer(text=guild.name.lower())
-                try:
-                    await log_channel.send(embed=log_embed)
-                except (discord.Forbidden, discord.HTTPException):
-                    pass
-
-        punishments_channel_id = config["canal_punicoes"]  # type: ignore[index]
-        if punishments_channel_id:
-            punishments_channel = guild.get_channel(punishments_channel_id)
-            if isinstance(punishments_channel, discord.TextChannel):
-                moderator_text = guild.me.mention if guild.me else "automático"
-                punishment_embed = discord.Embed(
-                    title="registro de punição",
-                    description="\n".join(
-                        [
-                            f"membro · `{member}` (`{member.id}`)",
-                            "punição · `ban`",
-                            f"motivo · {TRAP_BAN_REASON}",
-                            f"moderador · {moderator_text}",
-                        ]
-                    ),
-                    color=DEFAULT_COLOR,
-                    timestamp=now,
-                )
-                punishment_embed.set_footer(text=guild.name.lower())
-                try:
-                    await punishments_channel.send(embed=punishment_embed)
-                except (discord.Forbidden, discord.HTTPException):
-                    pass
+        moderator_text = guild.me.mention if guild.me else "automático"
+        await send_punishment(
+            self.bot.db,
+            guild,
+            target_text=f"`{member}` (`{member.id}`)",
+            action="ban",
+            reason=TRAP_BAN_REASON,
+            moderator_text=moderator_text,
+            config=config,
+        )
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -107,11 +89,9 @@ class Events(commands.Cog):
 
         member = message.author
         # Dono do servidor, administradores e cargos staff são imunes
-        if member.id == guild.owner_id or member.guild_permissions.administrator:
-            return
-
-        staff_ids = self.bot.db.parse_staff_roles(config["staff_role_ids"])
-        if staff_ids and any(role.id in staff_ids for role in member.roles):
+        if await is_staff_member(
+            self.bot.db, guild, member, allow_owner=True, config=config
+        ):
             return
 
         key = (guild.id, member.id)

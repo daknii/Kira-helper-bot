@@ -13,6 +13,12 @@ from discord.ext import commands
 
 from cogs.leveling import xp_for_next_level
 from database.db import Database
+from utils.discord_helpers import (
+    DEFAULT_COLOR,
+    is_staff_member,
+    normalize_hex_color as _normalize_hex,
+    send_log,
+)
 from utils.profile_card import (
     ProfileCardData,
     create_safe_http_session,
@@ -24,8 +30,6 @@ from utils.profile_card import (
 if TYPE_CHECKING:
     from main import KiraBot
 
-DEFAULT_COLOR = 0x2B2D31
-HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 MAX_BADGES_PER_USER = 12
 
 # Hierarquia oficial de patentes do servidor (da mais alta para a mais baixa)
@@ -44,16 +48,6 @@ RANK_HIERARCHY: list[tuple[str, str, str, str]] = [
     ("recrutados", "Recrutados", "divisão", "#E2E8F0"),
     ("aliados", "Aliados", "aliado", "#C22B78"),
 ]
-
-
-def _normalize_hex(value: str | None) -> str | None:
-    """Valida e normaliza uma cor hex para '#RRGGBB'. Retorna '' se vazio, None se inválido."""
-    if not value or not value.strip():
-        return ""
-    match = HEX_COLOR_RE.match(value.strip())
-    if not match:
-        return None
-    return f"#{match.group(1).upper()}"
 
 
 def _normalize_role_name(name: str) -> str:
@@ -235,29 +229,12 @@ class Profile(commands.Cog):
         return self._http_session
 
     async def _is_staff(self, interaction: discord.Interaction) -> bool:
-        guild = interaction.guild
-        member = interaction.user
-        if guild is None or not isinstance(member, discord.Member):
-            return False
-        if member.guild_permissions.administrator or member.guild_permissions.manage_roles:
-            return True
-        staff_ids = await self.bot.db.get_staff_roles(guild.id)
-        return any(role.id in staff_ids for role in member.roles)
+        return await is_staff_member(
+            self.bot.db, interaction.guild, interaction.user
+        )
 
     async def _send_log(self, guild: discord.Guild, embed: discord.Embed) -> None:
-        config = await self.bot.db.get_guild_config(guild.id)
-        if not config or not config["canal_logs"]:
-            return
-        log_channel = guild.get_channel(config["canal_logs"])
-        if not isinstance(log_channel, discord.TextChannel):
-            return
-        embed.timestamp = datetime.now(timezone.utc)
-        if not embed.footer.text:
-            embed.set_footer(text=guild.name.lower())
-        try:
-            await log_channel.send(embed=embed)
-        except (discord.Forbidden, discord.HTTPException):
-            pass
+        await send_log(self.bot.db, guild, embed)
 
     @app_commands.command(
         name="perfil",
