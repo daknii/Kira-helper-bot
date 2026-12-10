@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
+from time import monotonic as _monotonic
 from datetime import datetime, timezone
 from pathlib import Path
 import aiosqlite
+
+
+DEFAULT_GUILD_CONFIG_CACHE_TTL = 300.0
+DEFAULT_GUILD_CONFIG_CACHE_MAXSIZE = 500
 
 
 GUILD_CONFIG_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -70,9 +76,34 @@ def _guild_config_create_sql(table_name: str, *, if_not_exists: bool = False) ->
 class Database:
     """Gerenciador assíncrono do banco de dados SQLite usando aiosqlite."""
 
-    def __init__(self, db_path: str | Path = "bot.db") -> None:
+    def __init__(
+        self,
+        db_path: str | Path = "bot.db",
+        *,
+        guild_config_cache_ttl: float = DEFAULT_GUILD_CONFIG_CACHE_TTL,
+        guild_config_cache_maxsize: int = DEFAULT_GUILD_CONFIG_CACHE_MAXSIZE,
+    ) -> None:
         self.db_path = Path(db_path)
         self.conn: aiosqlite.Connection | None = None
+        self._guild_config_cache_ttl = max(0.0, float(guild_config_cache_ttl))
+        self._guild_config_cache_maxsize = max(0, int(guild_config_cache_maxsize))
+        self._guild_config_cache: OrderedDict[int, tuple[float, aiosqlite.Row | None]] = (
+            OrderedDict()
+        )
+        self._guild_config_versions: dict[int, int] = {}
+        self._guild_config_global_version: int = 0
+
+    def invalidate_guild_config_cache(self, guild_id: int | None = None) -> None:
+        """Invalida o cache de guild_config para um servidor ou para todos, incrementando a geração."""
+        if guild_id is None:
+            self._guild_config_global_version += 1
+            self._guild_config_versions.clear()
+            self._guild_config_cache.clear()
+            return
+
+        gid = int(guild_id)
+        self._guild_config_versions[gid] = self._guild_config_versions.get(gid, 0) + 1
+        self._guild_config_cache.pop(gid, None)
 
     @staticmethod
     def parse_staff_roles(raw: str | None) -> list[int]:
@@ -391,10 +422,28 @@ class Database:
                 )
 
         await self.conn.commit()
+        self.invalidate_guild_config_cache()
 
     async def get_guild_config(self, guild_id: int) -> aiosqlite.Row | None:
-        """Retorna a configuração salva do servidor, se existir."""
+        """Retorna a configuração salva do servidor, se existir (com cache LRU+TTL)."""
         assert self.conn is not None
+        gid = int(guild_id)
+        cache_enabled = (
+            self._guild_config_cache_ttl > 0 and self._guild_config_cache_maxsize > 0
+        )
+
+        if cache_enabled:
+            cached = self._guild_config_cache.get(gid)
+            if cached is not None:
+                expires_at, cached_row = cached
+                if _monotonic() < expires_at:
+                    self._guild_config_cache.move_to_end(gid)
+                    return cached_row
+                self._guild_config_cache.pop(gid, None)
+
+        start_global_ver = self._guild_config_global_version
+        start_guild_ver = self._guild_config_versions.get(gid, 0)
+
         async with self.conn.execute(
             """
             SELECT
@@ -417,9 +466,24 @@ class Database:
             FROM guild_config
             WHERE guild_id = ?
             """,
-            (guild_id,),
+            (gid,),
         ) as cursor:
-            return await cursor.fetchone()
+            row = await cursor.fetchone()
+
+        if (
+            cache_enabled
+            and self._guild_config_global_version == start_global_ver
+            and self._guild_config_versions.get(gid, 0) == start_guild_ver
+        ):
+            self._guild_config_cache[gid] = (
+                _monotonic() + self._guild_config_cache_ttl,
+                row,
+            )
+            self._guild_config_cache.move_to_end(gid)
+            while len(self._guild_config_cache) > self._guild_config_cache_maxsize:
+                self._guild_config_cache.popitem(last=False)
+
+        return row
 
     async def upsert_guild_config(
         self,
@@ -484,6 +548,7 @@ class Database:
             ),
         )
         await self.conn.commit()
+        self.invalidate_guild_config_cache(guild_id)
         row = await self.get_guild_config(guild_id)
         assert row is not None
         return row
@@ -500,6 +565,7 @@ class Database:
             (guild_id,),
         )
         await self.conn.commit()
+        self.invalidate_guild_config_cache(guild_id)
 
     async def set_division_roles(
         self,
@@ -528,6 +594,7 @@ class Database:
             (guild_id, cargo_recrutados, cargo_aprendiz, cargo_samurai),
         )
         await self.conn.commit()
+        self.invalidate_guild_config_cache(guild_id)
         row = await self.get_guild_config(guild_id)
         assert row is not None
         return row
@@ -561,6 +628,7 @@ class Database:
             (guild_id, serialized),
         )
         await self.conn.commit()
+        self.invalidate_guild_config_cache(guild_id)
         return current
 
     async def get_staff_roles(self, guild_id: int) -> list[int]:
@@ -792,6 +860,7 @@ class Database:
             (guild_id, ai_val, af_val, we_val, ai_val, af_val, we_val),
         )
         await self.conn.commit()
+        self.invalidate_guild_config_cache(guild_id)
         row = await self.get_guild_config(guild_id)
         assert row is not None
         return row
@@ -885,6 +954,7 @@ class Database:
 
     async def close(self) -> None:
         """Fecha a conexão com o banco de dados."""
+        self.invalidate_guild_config_cache()
         if self.conn is not None:
             await self.conn.close()
             self.conn = None

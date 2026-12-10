@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import re
-import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
+from time import monotonic as _monotonic
 from typing import TYPE_CHECKING
 
 import discord
@@ -22,15 +22,43 @@ INVITE_RE = re.compile(
 FLOOD_MAX_MESSAGES = 5
 FLOOD_WINDOW_SECONDS = 5.0
 FLOOD_TIMEOUT_MINUTES = 5
+FLOOD_BUCKETS_MAXSIZE = 5000
+FLOOD_PRUNE_INTERVAL_SECONDS = 30.0
 
 
 class AutoMod(commands.Cog):
     """Auto-moderação minimalista (anti-convite, anti-flood) e painel /automod."""
 
-    def __init__(self, bot: KiraBot) -> None:
+    def __init__(
+        self,
+        bot: KiraBot,
+        *,
+        max_buckets: int = FLOOD_BUCKETS_MAXSIZE,
+        prune_interval: float = FLOOD_PRUNE_INTERVAL_SECONDS,
+    ) -> None:
         self.bot = bot
-        self._flood_buckets: dict[tuple[int, int], deque[tuple[float, discord.Message]]] = defaultdict(deque)
+        self._max_buckets = max(1, int(max_buckets))
+        self._prune_interval = max(0.0, float(prune_interval))
+        self._last_prune: float = _monotonic()
+        self._flood_buckets: OrderedDict[
+            tuple[int, int], deque[tuple[float, discord.Message]]
+        ] = OrderedDict()
         self._flood_handling: set[tuple[int, int]] = set()
+
+    def _prune_flood_buckets(self, now: float) -> None:
+        """Remove buckets vazios ou expirados e aplica limite máximo por recência."""
+        stale_keys = [
+            key
+            for key, bucket in self._flood_buckets.items()
+            if not bucket or (now - bucket[-1][0]) > FLOOD_WINDOW_SECONDS
+        ]
+        for key in stale_keys:
+            self._flood_buckets.pop(key, None)
+
+        while len(self._flood_buckets) > self._max_buckets:
+            self._flood_buckets.popitem(last=False)
+
+        self._last_prune = now
 
     async def _send_log(self, guild: discord.Guild, config: object, embed: discord.Embed) -> None:
         log_channel_id = config["canal_logs"]  # type: ignore[index]
@@ -161,17 +189,30 @@ class AutoMod(commands.Cog):
         # 2. Anti-flood
         if config["automod_anti_flood"]:
             key = (guild.id, member.id)
-            now = time.monotonic()
-            bucket = self._flood_buckets[key]
-            bucket.append((now, message))
+            now = _monotonic()
+            if (
+                (now - self._last_prune) >= self._prune_interval
+                or len(self._flood_buckets) >= self._max_buckets
+            ):
+                self._prune_flood_buckets(now)
 
+            bucket = self._flood_buckets.get(key)
+            if bucket is None:
+                bucket = deque()
+                self._flood_buckets[key] = bucket
+
+            bucket.append((now, message))
             while bucket and (now - bucket[0][0]) > FLOOD_WINDOW_SECONDS:
                 bucket.popleft()
+
+            self._flood_buckets.move_to_end(key)
+            while len(self._flood_buckets) > self._max_buckets:
+                self._flood_buckets.popitem(last=False)
 
             if len(bucket) >= FLOOD_MAX_MESSAGES and key not in self._flood_handling:
                 self._flood_handling.add(key)
                 flood_messages = [msg for _, msg in bucket]
-                bucket.clear()
+                self._flood_buckets.pop(key, None)
                 try:
                     if guild.me and member.top_role < guild.me.top_role:
                         until = datetime.now(timezone.utc) + timedelta(

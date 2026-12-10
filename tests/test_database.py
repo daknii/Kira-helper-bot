@@ -611,5 +611,332 @@ class TestOnlineVerifiedBackup(unittest.IsolatedAsyncioTestCase):
                 await db.close()
 
 
+class TestGuildConfigCache(unittest.IsolatedAsyncioTestCase):
+    async def test_cache_hit_and_negative_caching_reduce_sqlite_reads(self) -> None:
+        db = Database(":memory:")
+        await db.init_db()
+        try:
+            await db.upsert_guild_config(1, canal_logs=100, staff_role_ids=[10])
+            await db.upsert_rank_roles(1, {"imperador": 20})
+            # Warm cache with a single read after upsert_rank_roles invalidation
+            assert db.conn is not None
+            select_calls = 0
+            orig_execute = db.conn.execute
+
+            def counting_execute(sql: str, parameters=None):
+                nonlocal select_calls
+                if "FROM guild_config" in sql:
+                    select_calls += 1
+                if parameters is None:
+                    return orig_execute(sql)
+                return orig_execute(sql, parameters)
+
+            with patch.object(db.conn, "execute", side_effect=counting_execute):
+                cfg1 = await db.get_guild_config(1)
+                cfg2 = await db.get_guild_config(1)
+                staff = await db.get_staff_roles(1)
+                ranks = await db.get_rank_roles(1)
+                self.assertIsNotNone(cfg1)
+                self.assertIs(cfg1, cfg2)
+                self.assertEqual(staff, [10])
+                self.assertEqual(ranks, {"imperador": 20})
+                self.assertEqual(select_calls, 1)
+
+                # Negative caching for unconfigured guild
+                none1 = await db.get_guild_config(999)
+                none2 = await db.get_guild_config(999)
+                self.assertIsNone(none1)
+                self.assertIsNone(none2)
+                self.assertEqual(select_calls, 2)
+
+            # Writing to guild 999 immediately invalidates the negative cache
+            created = await db.upsert_guild_config(999, canal_logs=9999)
+            self.assertEqual(created["canal_logs"], 9999)
+            fetched = await db.get_guild_config(999)
+            assert fetched is not None
+            self.assertEqual(fetched["canal_logs"], 9999)
+        finally:
+            await db.close()
+
+    async def test_strict_guild_isolation_and_scoped_invalidation(self) -> None:
+        db = Database(":memory:")
+        await db.init_db()
+        try:
+            await db.upsert_guild_config(1, canal_logs=111)
+            await db.upsert_guild_config(2, canal_logs=222)
+
+            assert db.conn is not None
+            select_calls_by_guild: dict[int, int] = {1: 0, 2: 0}
+            orig_execute = db.conn.execute
+
+            def tracking_execute(sql: str, parameters=None):
+                if "FROM guild_config" in sql and parameters:
+                    gid = int(parameters[0])
+                    select_calls_by_guild[gid] = select_calls_by_guild.get(gid, 0) + 1
+                if parameters is None:
+                    return orig_execute(sql)
+                return orig_execute(sql, parameters)
+
+            with patch.object(db.conn, "execute", side_effect=tracking_execute):
+                g1 = await db.get_guild_config(1)
+                g2 = await db.get_guild_config(2)
+                assert g1 is not None and g2 is not None
+                self.assertEqual(g1["canal_logs"], 111)
+                self.assertEqual(g2["canal_logs"], 222)
+                self.assertEqual(select_calls_by_guild, {1: 0, 2: 0})
+
+                # Update only guild 1; guild 2 must remain cached
+                await db.upsert_guild_config(1, canal_logs=112)
+                g1_new = await db.get_guild_config(1)
+                g2_still = await db.get_guild_config(2)
+                assert g1_new is not None and g2_still is not None
+                self.assertEqual(g1_new["canal_logs"], 112)
+                self.assertEqual(g2_still["canal_logs"], 222)
+                self.assertEqual(select_calls_by_guild[1], 1)
+                self.assertEqual(select_calls_by_guild[2], 0)
+        finally:
+            await db.close()
+
+    async def test_invalidation_on_every_write_path(self) -> None:
+        db = Database(":memory:")
+        await db.init_db()
+        try:
+            await db.upsert_guild_config(1, canal_logs=10, canal_armadilha=99)
+            self.assertEqual((await db.get_guild_config(1))["canal_armadilha"], 99)  # type: ignore[index]
+
+            await db.add_staff_role(1, 50)
+            self.assertEqual(await db.get_staff_roles(1), [50])
+
+            removed, _ = await db.remove_staff_role(1, 50)
+            self.assertTrue(removed)
+            self.assertEqual(await db.get_staff_roles(1), [])
+
+            await db.clear_trap_channel(1)
+            self.assertIsNone((await db.get_guild_config(1))["canal_armadilha"])  # type: ignore[index]
+
+            await db.set_division_roles(
+                1, cargo_recrutados=11, cargo_aprendiz=12, cargo_samurai=13
+            )
+            cfg = await db.get_guild_config(1)
+            assert cfg is not None
+            self.assertEqual(
+                (cfg["cargo_recrutados"], cfg["cargo_aprendiz"], cfg["cargo_samurai"]),
+                (11, 12, 13),
+            )
+
+            await db.upsert_rank_roles(1, {"samurai": 13})
+            self.assertEqual(await db.get_rank_roles(1), {"samurai": 13})
+
+            await db.update_automod_config(
+                1, anti_invite=True, anti_flood=True, warn_escalation=True
+            )
+            cfg2 = await db.get_guild_config(1)
+            assert cfg2 is not None
+            self.assertEqual(
+                (
+                    cfg2["automod_anti_invite"],
+                    cfg2["automod_anti_flood"],
+                    cfg2["warn_escalation_enabled"],
+                ),
+                (1, 1, 1),
+            )
+        finally:
+            await db.close()
+
+    async def test_ttl_expiration_and_lru_eviction(self) -> None:
+        now = 1000.0
+        db = Database(":memory:", guild_config_cache_ttl=60.0, guild_config_cache_maxsize=2)
+        await db.init_db()
+        try:
+            with patch("database.db._monotonic", side_effect=lambda: now):
+                await db.upsert_guild_config(1, canal_logs=1)
+                await db.upsert_guild_config(2, canal_logs=2)
+                # Touch guild 1 so guild 2 becomes least recently used
+                await db.get_guild_config(1)
+                # Insert guild 3 -> evicts guild 2
+                await db.upsert_guild_config(3, canal_logs=3)
+                self.assertEqual(list(db._guild_config_cache.keys()), [1, 3])
+
+                # Out-of-band DB update to guild 1 is hidden until TTL expires
+                assert db.conn is not None
+                await db.conn.execute(
+                    "UPDATE guild_config SET canal_logs = 999 WHERE guild_id = 1"
+                )
+                await db.conn.commit()
+                self.assertEqual((await db.get_guild_config(1))["canal_logs"], 1)  # type: ignore[index]
+
+                # Advance monotonic clock past TTL -> refreshes from SQLite
+                now += 61.0
+                self.assertEqual((await db.get_guild_config(1))["canal_logs"], 999)  # type: ignore[index]
+        finally:
+            await db.close()
+        self.assertEqual(len(db._guild_config_cache), 0)
+
+    async def test_cache_disabled_with_zero_ttl_or_zero_maxsize(self) -> None:
+        for ttl, maxsize in ((0.0, 500), (300.0, 0), (0.0, 0)):
+            with self.subTest(ttl=ttl, maxsize=maxsize):
+                db = Database(
+                    ":memory:",
+                    guild_config_cache_ttl=ttl,
+                    guild_config_cache_maxsize=maxsize,
+                )
+                await db.init_db()
+                try:
+                    await db.upsert_guild_config(1, canal_logs=10)
+                    assert db.conn is not None
+                    selects = 0
+                    orig_execute = db.conn.execute
+
+                    def count_exec(sql: str, parameters=None):
+                        nonlocal selects
+                        if "FROM guild_config" in sql:
+                            selects += 1
+                        if parameters is None:
+                            return orig_execute(sql)
+                        return orig_execute(sql, parameters)
+
+                    with patch.object(db.conn, "execute", side_effect=count_exec):
+                        await db.get_guild_config(1)
+                        await db.get_guild_config(1)
+                    self.assertEqual(selects, 2)
+                    self.assertEqual(len(db._guild_config_cache), 0)
+                finally:
+                    await db.close()
+
+    async def test_failed_write_does_not_invalidate_or_poison_cache(self) -> None:
+        db = Database(":memory:")
+        await db.init_db()
+        try:
+            await db.upsert_guild_config(1, canal_logs=100)
+            ver_before = db._guild_config_versions.get(1, 0)
+            assert db.conn is not None
+            with patch.object(db.conn, "commit", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    await db.clear_trap_channel(1)
+            # Invalidation only runs after successful commit
+            self.assertEqual(db._guild_config_versions.get(1, 0), ver_before)
+            self.assertIn(1, db._guild_config_cache)
+        finally:
+            await db.close()
+
+    async def test_concurrent_read_vs_write_does_not_repopulate_stale_row(self) -> None:
+        db = Database(":memory:")
+        await db.init_db()
+        try:
+            await db.upsert_guild_config(1, canal_logs=100)
+            # Force next read of guild 1 to miss cache without changing DB
+            db._guild_config_cache.pop(1, None)
+
+            read_fetched = asyncio.Event()
+            release_read = asyncio.Event()
+            assert db.conn is not None
+            orig_execute = db.conn.execute
+            intercepted = False
+
+            class _DelayedCursorCtx:
+                def __init__(self, inner_ctx) -> None:
+                    self._inner_ctx = inner_ctx
+                    self._cursor = None
+
+                async def __aenter__(self):
+                    self._cursor = await self._inner_ctx.__aenter__()
+                    orig_fetchone = self._cursor.fetchone
+
+                    async def delayed_fetchone():
+                        row = await orig_fetchone()
+                        read_fetched.set()
+                        await release_read.wait()
+                        return row
+
+                    self._cursor.fetchone = delayed_fetchone
+                    return self._cursor
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    return await self._inner_ctx.__aexit__(exc_type, exc, tb)
+
+            def intercept_execute(sql: str, parameters=None):
+                nonlocal intercepted
+                ctx = orig_execute(sql) if parameters is None else orig_execute(sql, parameters)
+                if not intercepted and "FROM guild_config" in sql:
+                    intercepted = True
+                    return _DelayedCursorCtx(ctx)
+                return ctx
+
+            with patch.object(db.conn, "execute", side_effect=intercept_execute):
+                stale_read_task = asyncio.create_task(db.get_guild_config(1))
+                await read_fetched.wait()
+
+                # Concurrent write commits and invalidates guild 1 while stale_read_task is paused
+                updated = await db.upsert_guild_config(1, canal_logs=999)
+                self.assertEqual(updated["canal_logs"], 999)
+
+                # Release paused stale read; it must NOT overwrite the fresh cache entry
+                release_read.set()
+                stale_result = await stale_read_task
+                assert stale_result is not None
+                self.assertEqual(stale_result["canal_logs"], 100)
+
+            cached_after = await db.get_guild_config(1)
+            assert cached_after is not None
+            self.assertEqual(cached_after["canal_logs"], 999)
+        finally:
+            await db.close()
+
+    async def test_concurrent_negative_read_vs_insert_does_not_cache_stale_none(self) -> None:
+        db = Database(":memory:")
+        await db.init_db()
+        try:
+            read_fetched = asyncio.Event()
+            release_read = asyncio.Event()
+            assert db.conn is not None
+            orig_execute = db.conn.execute
+            intercepted = False
+
+            class _DelayedCursorCtx:
+                def __init__(self, inner_ctx) -> None:
+                    self._inner_ctx = inner_ctx
+
+                async def __aenter__(self):
+                    cursor = await self._inner_ctx.__aenter__()
+                    orig_fetchone = cursor.fetchone
+
+                    async def delayed_fetchone():
+                        row = await orig_fetchone()
+                        read_fetched.set()
+                        await release_read.wait()
+                        return row
+
+                    cursor.fetchone = delayed_fetchone
+                    return cursor
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    return await self._inner_ctx.__aexit__(exc_type, exc, tb)
+
+            def intercept_execute(sql: str, parameters=None):
+                nonlocal intercepted
+                ctx = orig_execute(sql) if parameters is None else orig_execute(sql, parameters)
+                if not intercepted and "FROM guild_config" in sql:
+                    intercepted = True
+                    return _DelayedCursorCtx(ctx)
+                return ctx
+
+            with patch.object(db.conn, "execute", side_effect=intercept_execute):
+                stale_none_task = asyncio.create_task(db.get_guild_config(2))
+                await read_fetched.wait()
+
+                # Concurrent insert creates guild 2 while stale None read is paused
+                await db.upsert_guild_config(2, canal_logs=222)
+
+                # Release paused None read; it must NOT cache stale None
+                release_read.set()
+                self.assertIsNone(await stale_none_task)
+
+            fresh = await db.get_guild_config(2)
+            assert fresh is not None
+            self.assertEqual(fresh["canal_logs"], 222)
+        finally:
+            await db.close()
+
+
 if __name__ == "__main__":
     unittest.main()

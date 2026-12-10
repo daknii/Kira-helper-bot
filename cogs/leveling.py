@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 import random
-import time
+from time import monotonic as _monotonic
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,8 @@ DEFAULT_COLOR = 0x2B2D31
 XP_COOLDOWN_SECONDS = 60.0
 XP_MIN_GAIN = 15
 XP_MAX_GAIN = 25
+COOLDOWNS_MAXSIZE = 10000
+COOLDOWN_PRUNE_INTERVAL_SECONDS = 120.0
 
 
 def xp_for_next_level(level: int) -> int:
@@ -80,9 +83,33 @@ def _build_progress_bar(xp: int, xp_next: int, width: int = 12) -> str:
 class Leveling(commands.Cog):
     """Sistema minimalista de XP por mensagens, níveis e ranking."""
 
-    def __init__(self, bot: KiraBot) -> None:
+    def __init__(
+        self,
+        bot: KiraBot,
+        *,
+        max_cooldowns: int = COOLDOWNS_MAXSIZE,
+        prune_interval: float = COOLDOWN_PRUNE_INTERVAL_SECONDS,
+    ) -> None:
         self.bot = bot
-        self._cooldowns: dict[tuple[int, int], float] = {}
+        self._max_cooldowns = max(1, int(max_cooldowns))
+        self._prune_interval = max(0.0, float(prune_interval))
+        self._last_prune: float = _monotonic()
+        self._cooldowns: OrderedDict[tuple[int, int], float] = OrderedDict()
+
+    def _prune_cooldowns(self, now: float) -> None:
+        """Remove cooldowns expirados e aplica limite máximo por recência."""
+        expired_keys = [
+            key
+            for key, ts in self._cooldowns.items()
+            if (now - ts) >= XP_COOLDOWN_SECONDS
+        ]
+        for key in expired_keys:
+            self._cooldowns.pop(key, None)
+
+        while len(self._cooldowns) > self._max_cooldowns:
+            self._cooldowns.popitem(last=False)
+
+        self._last_prune = now
 
     async def _is_staff(self, interaction: discord.Interaction) -> bool:
         guild = interaction.guild
@@ -147,11 +174,21 @@ class Leveling(commands.Cog):
                 return
 
         key = (guild.id, message.author.id)
-        now = time.monotonic()
-        last_time = self._cooldowns.get(key, 0.0)
-        if now - last_time < XP_COOLDOWN_SECONDS:
+        now = _monotonic()
+        last_time = self._cooldowns.get(key)
+        if last_time is not None and (now - last_time) < XP_COOLDOWN_SECONDS:
             return
+
+        if (
+            (now - self._last_prune) >= self._prune_interval
+            or len(self._cooldowns) >= self._max_cooldowns
+        ):
+            self._prune_cooldowns(now)
+
         self._cooldowns[key] = now
+        self._cooldowns.move_to_end(key)
+        while len(self._cooldowns) > self._max_cooldowns:
+            self._cooldowns.popitem(last=False)
 
         row = await self.bot.db.get_user_xp(guild.id, message.author.id)
         current_xp = int(row["xp"]) if row else 0

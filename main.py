@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
@@ -21,6 +22,152 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
 )
 logger = logging.getLogger("kira_bot")
+DEFAULT_COLOR = 0x2B2D31
+
+
+def _safe_log(level: int, msg: str, *args: object, exc_info: object = None) -> None:
+    """Log without ever raising back into the global error handler."""
+    try:
+        logger.log(level, msg, *args, exc_info=exc_info)
+    except Exception:
+        pass
+
+
+async def handle_app_command_error(
+    interaction: discord.Interaction,
+    error: app_commands.AppCommandError,
+) -> None:
+    """Handler global fail-safe para erros de Slash Commands."""
+    command_name = (
+        interaction.command.qualified_name
+        if interaction.command is not None
+        else "desconhecido"
+    )
+    guild_id = interaction.guild_id
+    channel_id = interaction.channel_id
+    user_id = interaction.user.id if interaction.user is not None else None
+
+    if isinstance(error, app_commands.MissingPermissions):
+        user_message = "você não tem permissão para usar este comando."
+        _safe_log(
+            logging.WARNING,
+            "Slash command /%s negado (MissingPermissions) | guild=%s channel=%s user=%s",
+            command_name,
+            guild_id,
+            channel_id,
+            user_id,
+        )
+    elif isinstance(error, app_commands.BotMissingPermissions):
+        user_message = "não tenho as permissões necessárias no servidor para executar este comando."
+        _safe_log(
+            logging.WARNING,
+            "Slash command /%s falhou (BotMissingPermissions) | guild=%s channel=%s user=%s",
+            command_name,
+            guild_id,
+            channel_id,
+            user_id,
+        )
+    elif isinstance(error, (app_commands.MissingRole, app_commands.MissingAnyRole)):
+        user_message = "você não possui o cargo necessário para usar este comando."
+        _safe_log(
+            logging.WARNING,
+            "Slash command /%s negado (MissingRole) | guild=%s channel=%s user=%s",
+            command_name,
+            guild_id,
+            channel_id,
+            user_id,
+        )
+    elif isinstance(error, app_commands.NoPrivateMessage):
+        user_message = "este comando só pode ser usado dentro de um servidor."
+        _safe_log(
+            logging.WARNING,
+            "Slash command /%s bloqueado em DM | user=%s",
+            command_name,
+            user_id,
+        )
+    elif isinstance(error, app_commands.CommandOnCooldown):
+        retry = max(0.1, float(error.retry_after))
+        user_message = f"aguarde `{retry:.1f}s` antes de usar este comando novamente."
+        _safe_log(
+            logging.WARNING,
+            "Slash command /%s em cooldown (%.1fs) | guild=%s user=%s",
+            command_name,
+            retry,
+            guild_id,
+            user_id,
+        )
+    elif isinstance(error, app_commands.CheckFailure):
+        user_message = "você não tem permissão para usar este comando."
+        _safe_log(
+            logging.WARNING,
+            "Slash command /%s negado (CheckFailure) | guild=%s channel=%s user=%s",
+            command_name,
+            guild_id,
+            channel_id,
+            user_id,
+        )
+    elif isinstance(error, app_commands.TransformerError):
+        user_message = (
+            "um dos parâmetros informados é inválido. verifique os valores e tente novamente."
+        )
+        _safe_log(
+            logging.WARNING,
+            "Slash command /%s com parâmetro inválido (TransformerError) | guild=%s user=%s",
+            command_name,
+            guild_id,
+            user_id,
+        )
+    elif isinstance(error, app_commands.CommandNotFound):
+        user_message = "este comando não está disponível no momento."
+        _safe_log(
+            logging.WARNING,
+            "Slash command não encontrado (CommandNotFound: %s) | guild=%s user=%s",
+            error.name,
+            guild_id,
+            user_id,
+        )
+    else:
+        original = (
+            error.original if isinstance(error, app_commands.CommandInvokeError) else error
+        )
+        if isinstance(original, discord.Forbidden):
+            user_message = "não tenho permissão suficiente para concluir esta ação."
+            _safe_log(
+                logging.WARNING,
+                "Slash command /%s falhou com discord.Forbidden | guild=%s channel=%s user=%s",
+                command_name,
+                guild_id,
+                channel_id,
+                user_id,
+            )
+        else:
+            user_message = (
+                "ocorreu um erro interno ao executar este comando. tente novamente mais tarde."
+            )
+            _safe_log(
+                logging.ERROR,
+                "Erro inesperado no slash command /%s | guild=%s channel=%s user=%s",
+                command_name,
+                guild_id,
+                channel_id,
+                user_id,
+                exc_info=(type(original), original, original.__traceback__),
+            )
+
+    embed = discord.Embed(description=user_message, color=DEFAULT_COLOR)
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+    except Exception:
+        _safe_log(
+            logging.WARNING,
+            "Não foi possível responder ao erro do slash command /%s | guild=%s user=%s",
+            command_name,
+            guild_id,
+            user_id,
+        )
 
 
 class KiraBot(commands.Bot):
@@ -33,6 +180,7 @@ class KiraBot(commands.Bot):
 
         super().__init__(command_prefix="!", intents=intents)
         self.db = Database("bot.db")
+        self.tree.on_error = handle_app_command_error
 
     async def setup_hook(self) -> None:
         # 1. Inicializa o banco de dados SQLite
