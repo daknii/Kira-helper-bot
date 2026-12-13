@@ -12,6 +12,13 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _compute_total_xp(level: int, current_xp: int) -> int:
+    total = max(0, int(current_xp))
+    for lvl in range(max(0, int(level))):
+        total += 5 * (lvl * lvl) + 50 * lvl + 100
+    return total
+
+
 class SharedPostgres:
     """Conexão PostgreSQL opt-in compartilhada com a Kurumi para perfil, XP e badges."""
 
@@ -278,3 +285,106 @@ class SharedPostgres:
             normalized,
         )
         return status.endswith("1")
+
+    async def sync_from_local_sqlite(self, local_db: Any) -> tuple[int, int, int]:
+        """Importa de forma idempotente perfis, XP e badges do bot.db local para o PostgreSQL.
+
+        - Nunca modifica ou apaga o bot.db local.
+        - Nunca sobrescreve XP maior nem personalizações já preenchidas no PostgreSQL.
+        """
+        sqlite_conn = getattr(local_db, "conn", None)
+        if sqlite_conn is None:
+            return 0, 0, 0
+
+        async with sqlite_conn.execute(
+            "SELECT user_id, bio, accent_color, banner_url FROM user_profiles"
+        ) as cur:
+            profiles = list(await cur.fetchall())
+
+        async with sqlite_conn.execute(
+            "SELECT user_id, xp, level, messages FROM user_xp"
+        ) as cur:
+            xp_rows = list(await cur.fetchall())
+
+        async with sqlite_conn.execute(
+            "SELECT user_id, name, granted_by FROM user_badges"
+        ) as cur:
+            badges = list(await cur.fetchall())
+
+        if not profiles and not xp_rows and not badges:
+            return 0, 0, 0
+
+        pool = self._require_pool()
+        now_iso = _utc_now_iso()
+
+        async with pool.acquire() as conn, conn.transaction():
+            for row in profiles:
+                uid = int(row["user_id"])
+                bio = str(row["bio"] or "")
+                color = str(row["accent_color"] or "")
+                banner = str(row["banner_url"] or "")
+                await conn.execute(
+                    """
+                    INSERT INTO users (user_id, bio, accent_color, banner_url, updated_at)
+                    VALUES ($1, $2, $3, $4, $5)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        bio = CASE WHEN users.bio = '' THEN excluded.bio ELSE users.bio END,
+                        accent_color = CASE WHEN users.accent_color = '' THEN excluded.accent_color ELSE users.accent_color END,
+                        banner_url = CASE WHEN users.banner_url = '' THEN excluded.banner_url ELSE users.banner_url END,
+                        updated_at = $5
+                    """,
+                    uid,
+                    bio,
+                    color,
+                    banner,
+                    now_iso,
+                )
+
+            for row in xp_rows:
+                uid = int(row["user_id"])
+                xp = max(0, int(row["xp"] or 0))
+                level = max(0, int(row["level"] or 0))
+                messages = max(0, int(row["messages"] or 0))
+                total_xp = _compute_total_xp(level, xp)
+                await self._ensure_user(conn, uid)
+                await conn.execute(
+                    """
+                    UPDATE user_progression
+                    SET level = CASE WHEN $2 > level THEN $2 ELSE level END,
+                        xp = CASE
+                            WHEN $2 > level THEN $1
+                            WHEN $2 = level AND $1 > xp THEN $1
+                            ELSE xp
+                        END,
+                        total_xp = GREATEST(total_xp, $3),
+                        messages_count = GREATEST(messages_count, $4),
+                        updated_at = $5
+                    WHERE user_id = $6
+                    """,
+                    xp,
+                    level,
+                    total_xp,
+                    messages,
+                    now_iso,
+                    uid,
+                )
+
+            for row in badges:
+                uid = int(row["user_id"])
+                name = " ".join(str(row["name"] or "").strip().lower().split())
+                if not name:
+                    continue
+                granted_by = int(row["granted_by"] or 0)
+                await self._ensure_user(conn, uid)
+                await conn.execute(
+                    """
+                    INSERT INTO user_badges (user_id, name, granted_by)
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    uid,
+                    name,
+                    granted_by,
+                )
+
+        return len(profiles), len(xp_rows), len(badges)

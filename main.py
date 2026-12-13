@@ -271,6 +271,13 @@ class KiraBot(commands.Bot):
         if self.shared_pg is not None:
             await self.shared_pg.connect()
             logger.info("PostgreSQL compartilhado com a Kurumi conectado com sucesso.")
+            p_cnt, x_cnt, b_cnt = await self.shared_pg.sync_from_local_sqlite(self.db)
+            logger.info(
+                "Sincronização inicial bot.db -> PostgreSQL concluída: %d perfil(is), %d xp, %d badge(s).",
+                p_cnt,
+                x_cnt,
+                b_cnt,
+            )
 
         # 2. Carrega todos os arquivos .py dentro de cogs/
         cogs_dir = Path(__file__).parent / "cogs"
