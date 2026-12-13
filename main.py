@@ -16,6 +16,7 @@ from cogs.tickets import (
     TicketOpenView,
 )
 from database.db import Database
+from database.shared_pg import SharedPostgres
 from utils.discord_helpers import DEFAULT_COLOR
 
 logging.basicConfig(
@@ -257,12 +258,19 @@ class KiraBot(commands.Bot):
 
         super().__init__(command_prefix="!", intents=intents)
         self.db = Database("bot.db")
+        shared_dsn = (os.getenv("SHARED_DATABASE_URL") or "").strip()
+        self.shared_pg: SharedPostgres | None = (
+            SharedPostgres(shared_dsn) if shared_dsn else None
+        )
         self.tree.on_error = handle_app_command_error
 
     async def setup_hook(self) -> None:
-        # 1. Inicializa o banco de dados SQLite
+        # 1. Inicializa o banco de dados SQLite (e PostgreSQL compartilhado se configurado)
         await self.db.init_db()
         logger.info("Banco de dados inicializado com sucesso.")
+        if self.shared_pg is not None:
+            await self.shared_pg.connect()
+            logger.info("PostgreSQL compartilhado com a Kurumi conectado com sucesso.")
 
         # 2. Carrega todos os arquivos .py dentro de cogs/
         cogs_dir = Path(__file__).parent / "cogs"
@@ -292,6 +300,8 @@ class KiraBot(commands.Bot):
             logger.info("Bot conectado como %s (ID: %s)", self.user, self.user.id)
 
     async def close(self) -> None:
+        if self.shared_pg is not None:
+            await self.shared_pg.close()
         await self.db.close()
         await super().close()
 

@@ -4,7 +4,7 @@ from collections import OrderedDict
 import random
 from time import monotonic as _monotonic
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -148,8 +148,16 @@ class Leveling(commands.Cog):
         except (discord.Forbidden, discord.HTTPException):
             pass
 
+    def _xp_store(self) -> object:
+        shared = getattr(self.bot, "shared_pg", None)
+        return shared if shared is not None else self.bot.db
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
+        # Quando conectado ao PostgreSQL compartilhado, a Kurumi é a única responsável pelo XP de chat
+        if getattr(self.bot, "shared_pg", None) is not None:
+            return
+
         if (
             message.guild is None
             or message.author.bot
@@ -229,12 +237,13 @@ class Leveling(commands.Cog):
             )
             return
 
-        row = await self.bot.db.get_user_xp(interaction.guild.id, target.id)
+        store: Any = self._xp_store()
+        row = await store.get_user_xp(interaction.guild.id, target.id)
         level = int(row["level"]) if row else 0
         current_xp = int(row["xp"]) if row else 0
         messages = int(row["messages"]) if row else 0
         xp_next = xp_for_next_level(level)
-        rank_pos = await self.bot.db.get_user_rank(interaction.guild.id, target.id)
+        rank_pos = await store.get_user_rank(interaction.guild.id, target.id)
 
         bar = _build_progress_bar(current_xp, xp_next)
         rank_label = f"#{rank_pos}" if rank_pos is not None else "sem posição"
@@ -261,7 +270,8 @@ class Leveling(commands.Cog):
     @app_commands.guild_only()
     async def ranking(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
-        rows = await self.bot.db.get_xp_leaderboard(interaction.guild.id, limit=10)
+        store: Any = self._xp_store()
+        rows = await store.get_xp_leaderboard(interaction.guild.id, limit=10)
 
         if not rows:
             await interaction.response.send_message(
@@ -284,7 +294,7 @@ class Leveling(commands.Cog):
                 f"`#{idx:02d}` · <@{uid}> — nv. `{lvl}` · `{xp_val}/{xp_next} xp`"
             )
 
-        caller_rank = await self.bot.db.get_user_rank(
+        caller_rank = await store.get_user_rank(
             interaction.guild.id, interaction.user.id
         )
         footer_text = (
@@ -337,20 +347,35 @@ class Leveling(commands.Cog):
             )
             return
 
-        row = await self.bot.db.get_user_xp(interaction.guild.id, membro.id)
+        store: Any = self._xp_store()
+        row = await store.get_user_xp(interaction.guild.id, membro.id)
         current_xp = int(row["xp"]) if row else 0
         current_level = int(row["level"]) if row else 0
 
         new_xp, new_level, gained_levels = apply_xp_gain(
             current_xp, current_level, quantidade
         )
-        await self.bot.db.upsert_user_xp(
-            interaction.guild.id,
-            membro.id,
-            xp=new_xp,
-            level=new_level,
-            messages_delta=0,
-        )
+        if getattr(self.bot, "shared_pg", None) is not None:
+            reached = (
+                list(range(current_level + 1, new_level + 1)) if gained_levels > 0 else []
+            )
+            await store.upsert_user_xp(
+                interaction.guild.id,
+                membro.id,
+                xp=new_xp,
+                level=new_level,
+                messages_delta=0,
+                xp_delta=quantidade,
+                reached_levels=reached,
+            )
+        else:
+            await store.upsert_user_xp(
+                interaction.guild.id,
+                membro.id,
+                xp=new_xp,
+                level=new_level,
+                messages_delta=0,
+            )
 
         if gained_levels > 0:
             config = await self.bot.db.get_guild_config(interaction.guild.id)
@@ -407,7 +432,8 @@ class Leveling(commands.Cog):
             )
             return
 
-        row = await self.bot.db.get_user_xp(interaction.guild.id, membro.id)
+        store: Any = self._xp_store()
+        row = await store.get_user_xp(interaction.guild.id, membro.id)
         current_xp = int(row["xp"]) if row else 0
         current_level = int(row["level"]) if row else 0
 
@@ -424,13 +450,23 @@ class Leveling(commands.Cog):
         new_xp, new_level, _, actual_removed = apply_xp_loss(
             current_xp, current_level, quantidade
         )
-        await self.bot.db.upsert_user_xp(
-            interaction.guild.id,
-            membro.id,
-            xp=new_xp,
-            level=new_level,
-            messages_delta=0,
-        )
+        if getattr(self.bot, "shared_pg", None) is not None:
+            await store.upsert_user_xp(
+                interaction.guild.id,
+                membro.id,
+                xp=new_xp,
+                level=new_level,
+                messages_delta=0,
+                xp_delta=-actual_removed,
+            )
+        else:
+            await store.upsert_user_xp(
+                interaction.guild.id,
+                membro.id,
+                xp=new_xp,
+                level=new_level,
+                messages_delta=0,
+            )
 
         await interaction.response.send_message(
             embed=discord.Embed(
@@ -460,7 +496,8 @@ class Leveling(commands.Cog):
         membro: discord.Member,
     ) -> None:
         assert interaction.guild is not None
-        removed = await self.bot.db.reset_user_xp(interaction.guild.id, membro.id)
+        store: Any = self._xp_store()
+        removed = await store.reset_user_xp(interaction.guild.id, membro.id)
         if not removed:
             await interaction.response.send_message(
                 embed=discord.Embed(

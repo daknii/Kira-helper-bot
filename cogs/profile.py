@@ -4,7 +4,7 @@ import asyncio
 import re
 import unicodedata
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import discord
@@ -186,7 +186,8 @@ class ProfileEditModal(discord.ui.Modal, title="editar perfil"):
 
         bio = " ".join(self.bio_input.value.strip().split())
 
-        await self.bot.db.upsert_user_profile(
+        store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
+        await store.upsert_user_profile(
             interaction.guild.id,
             interaction.user.id,
             bio=bio,
@@ -261,11 +262,12 @@ class Profile(commands.Cog):
 
         await interaction.response.defer(thinking=True)
 
+        store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
         config = await self.bot.db.get_guild_config(interaction.guild.id)
-        profile_row = await self.bot.db.get_user_profile(interaction.guild.id, target.id)
-        badge_rows = await self.bot.db.get_user_badges(interaction.guild.id, target.id)
-        xp_row = await self.bot.db.get_user_xp(interaction.guild.id, target.id)
-        rank_pos = await self.bot.db.get_user_rank(interaction.guild.id, target.id)
+        profile_row = await store.get_user_profile(interaction.guild.id, target.id)
+        badge_rows = await store.get_user_badges(interaction.guild.id, target.id)
+        xp_row = await store.get_user_xp(interaction.guild.id, target.id)
+        rank_pos = await store.get_user_rank(interaction.guild.id, target.id)
         level = int(xp_row["level"]) if xp_row else 0
         xp_val = int(xp_row["xp"]) if xp_row else 0
         xp_next = xp_for_next_level(level)
@@ -334,7 +336,8 @@ class Profile(commands.Cog):
     @app_commands.guild_only()
     async def editar_perfil(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
-        profile_row = await self.bot.db.get_user_profile(
+        store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
+        profile_row = await store.get_user_profile(
             interaction.guild.id, interaction.user.id
         )
         modal = ProfileEditModal(
@@ -396,7 +399,8 @@ class Profile(commands.Cog):
             )
             return
 
-        existing = await self.bot.db.get_user_badges(interaction.guild.id, membro.id)
+        store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
+        existing = await store.get_user_badges(interaction.guild.id, membro.id)
         if len(existing) >= MAX_BADGES_PER_USER:
             await interaction.response.send_message(
                 embed=discord.Embed(
@@ -407,7 +411,7 @@ class Profile(commands.Cog):
             )
             return
 
-        created, total = await self.bot.db.add_user_badge(
+        created, total = await store.add_user_badge(
             interaction.guild.id,
             membro.id,
             cleaned,
@@ -464,7 +468,8 @@ class Profile(commands.Cog):
         member_id = membro.id if hasattr(membro, "id") else None
         if not isinstance(member_id, int):
             return []
-        rows = await self.bot.db.get_user_badges(interaction.guild.id, member_id)
+        store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
+        rows = await store.get_user_badges(interaction.guild.id, member_id)
         query = current.strip().lower()
         choices = [
             app_commands.Choice(name=str(row["name"]), value=str(row["name"]))
@@ -501,7 +506,8 @@ class Profile(commands.Cog):
             return
 
         cleaned = " ".join(nome.strip().lower().split())
-        removed = await self.bot.db.remove_user_badge(
+        store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
+        removed = await store.remove_user_badge(
             interaction.guild.id, membro.id, cleaned
         )
         if not removed:
@@ -564,7 +570,8 @@ class Profile(commands.Cog):
             )
             return
 
-        rows = await self.bot.db.get_user_badges(interaction.guild.id, target.id)
+        store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
+        rows = await store.get_user_badges(interaction.guild.id, target.id)
         if not rows:
             embed = discord.Embed(
                 title=f"conquistas · {target.display_name.lower()}",
