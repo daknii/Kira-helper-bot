@@ -331,6 +331,25 @@ class SharedPostgres:
         )
         return [dict(r) for r in rows]
 
+    async def get_user_achievements(
+        self, _guild_id: int, user_id: int
+    ) -> list[dict[str, Any]]:
+        """Retorna as conquistas automáticas da Kurumi desbloqueadas pelo usuário."""
+        pool = self._require_pool()
+        try:
+            rows = await pool.fetch(
+                """
+                SELECT achievement_id, unlocked_at
+                FROM user_achievements
+                WHERE user_id = $1
+                ORDER BY unlocked_at ASC, achievement_id ASC
+                """,
+                int(user_id),
+            )
+        except asyncpg.UndefinedTableError:
+            return []
+        return [dict(r) for r in rows]
+
     async def add_user_badge(
         self,
         _guild_id: int,

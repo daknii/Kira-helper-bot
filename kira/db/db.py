@@ -784,6 +784,13 @@ class Database:
             rows = await cursor.fetchall()
             return list(rows)
 
+    async def get_user_achievements(
+        self, guild_id: int, user_id: int
+    ) -> list[dict[str, Any]]:
+        """No SQLite local, conquistas da Kurumi não existem; retorna lista vazia."""
+        _ = (guild_id, user_id)
+        return []
+
     async def add_user_badge(
         self,
         guild_id: int,

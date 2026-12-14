@@ -207,4 +207,42 @@ class TestSharedPostgresBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["statement_cache_size"], 0)
         self.assertEqual(kwargs["max_inactive_connection_lifetime"], 240.0)
 
+    async def test_get_user_achievements_returns_rows_and_handles_missing_table(self) -> None:
+        import asyncpg
+
+        pg = SharedPostgres("postgresql://fake/db")
+        pool = MagicMock()
+        pool.fetch = AsyncMock(
+            return_value=[
+                {"achievement_id": "first_daily", "unlocked_at": "2026-12-13T00:00:00Z"},
+                {"achievement_id": "married_life", "unlocked_at": "2026-12-14T00:00:00Z"},
+            ]
+        )
+        pg._pool = pool
+
+        rows = await pg.get_user_achievements(1, 42)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["achievement_id"], "first_daily")
+        self.assertEqual(rows[1]["achievement_id"], "married_life")
+
+        pool.fetch = AsyncMock(side_effect=asyncpg.UndefinedTableError("relation does not exist"))
+        self.assertEqual(await pg.get_user_achievements(1, 42), [])
+
+    async def test_profile_achievement_name_resolution_and_combination(self) -> None:
+        from kira.cogs.profile import _combine_profile_badges, _resolve_achievement_name
+
+        self.assertEqual(_resolve_achievement_name("married_life"), "laço eterno")
+        self.assertEqual(_resolve_achievement_name("first_daily"), "rotina diária")
+        self.assertEqual(_resolve_achievement_name("future_secret_badge"), "future secret badge")
+
+        combined = _combine_profile_badges(
+            [{"name": "fundador"}, {"name": "rotina diária"}],
+            [
+                {"achievement_id": "first_daily"},
+                {"achievement_id": "married_life"},
+            ],
+        )
+        self.assertEqual(combined, ["fundador", "rotina diária", "laço eterno"])
+
+
 

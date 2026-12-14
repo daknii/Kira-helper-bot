@@ -32,6 +32,59 @@ if TYPE_CHECKING:
 
 MAX_BADGES_PER_USER = 12
 
+# Mapeamento dos achievement_id da Kurumi (user_achievements) para nomes de exibição.
+KURUMI_ACHIEVEMENT_NAMES: dict[str, str] = {
+    "first_level": "primeiros passos",
+    "level_5": "presença constante",
+    "level_10": "veterano da comunidade",
+    "first_daily": "rotina diária",
+    "daily_streak_7": "semana perfeita",
+    "first_purchase": "cliente vip",
+    "generous_soul": "coração generoso",
+    "social_butterfly": "coração acolhedor",
+    "charisma_5": "querido da galera",
+    "married_life": "laço eterno",
+    "starboard_star": "estrela do mural",
+    "first_shift": "primeiro expediente",
+    "master_crafter": "mestre forjador",
+    "lottery_winner": "sortudo da loteria",
+    "first_pet": "primeiro companheiro",
+    "legendary_tamer": "domador lendário",
+    "shiny_hunter": "caçador brilhante",
+    "pet_level_10": "laço fortalecido",
+    "trivia_genius": "mente brilhante",
+    "minigame_champ": "campeão dos minigames",
+    "boss_slayer": "caçador de chefes",
+}
+
+
+def _resolve_achievement_name(achievement_id: str) -> str:
+    """Resolve o nome de exibição de uma conquista da Kurumi."""
+    key = achievement_id.strip()
+    return KURUMI_ACHIEVEMENT_NAMES.get(key, key.replace("_", " ").lower())
+
+
+def _combine_profile_badges(
+    badge_rows: list[Any],
+    achievement_rows: list[Any],
+) -> list[str]:
+    """Combina badges da staff e conquistas da Kurumi preservando ordem e sem duplicatas."""
+    combined: list[str] = []
+    seen: set[str] = set()
+    for row in badge_rows:
+        name = str(row["name"]).strip()
+        key = name.lower()
+        if name and key not in seen:
+            seen.add(key)
+            combined.append(name)
+    for row in achievement_rows:
+        name = _resolve_achievement_name(str(row["achievement_id"]))
+        key = name.lower()
+        if name and key not in seen:
+            seen.add(key)
+            combined.append(name)
+    return combined
+
 # Hierarquia oficial de patentes do servidor (da mais alta para a mais baixa)
 # Patentes de "Mensageiro" para cima são cargos individuais / alto escalão.
 RANK_HIERARCHY: list[tuple[str, str, str, str]] = [
@@ -284,6 +337,7 @@ class Profile(commands.Cog):
         config = await self.bot.db.get_guild_config(interaction.guild.id)
         profile_row = await store.get_user_profile(interaction.guild.id, target.id)
         badge_rows = await store.get_user_badges(interaction.guild.id, target.id)
+        achievement_rows = await store.get_user_achievements(interaction.guild.id, target.id)
         xp_row = await store.get_user_xp(interaction.guild.id, target.id)
         rank_pos = await store.get_user_rank(interaction.guild.id, target.id)
         level = int(xp_row["level"]) if xp_row else 0
@@ -334,7 +388,7 @@ class Profile(commands.Cog):
             created_at=created_str,
             bio=bio,
             accent_hex=accent_hex,
-            badges=[str(row["name"]) for row in badge_rows],
+            badges=_combine_profile_badges(badge_rows, achievement_rows),
             avatar_bytes=avatar_bytes,
             banner_bytes=banner_bytes,
             level=level,
@@ -597,8 +651,9 @@ class Profile(commands.Cog):
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
-        rows = await store.get_user_badges(interaction.guild.id, target.id)
-        if not rows:
+        badge_rows = await store.get_user_badges(interaction.guild.id, target.id)
+        achievement_rows = await store.get_user_achievements(interaction.guild.id, target.id)
+        if not badge_rows and not achievement_rows:
             embed = discord.Embed(
                 title=f"conquistas · {target.display_name.lower()}",
                 description="nenhuma badge registrada.",
@@ -607,14 +662,19 @@ class Profile(commands.Cog):
         else:
             lines = [
                 f"❖ `{row['name']}` · concedida por <@{row['granted_by']}>"
-                for row in rows
+                for row in badge_rows
             ]
+            lines.extend(
+                f"✦ `{_resolve_achievement_name(str(row['achievement_id']))}` · conquista (kurumi)"
+                for row in achievement_rows
+            )
             embed = discord.Embed(
                 title=f"conquistas · {target.display_name.lower()}",
                 description="\n".join(lines),
                 color=DEFAULT_COLOR,
             )
-            embed.set_footer(text=f"total · {len(rows)} badge(s)")
+            total = len(badge_rows) + len(achievement_rows)
+            embed.set_footer(text=f"total · {total} conquista(s)")
 
         await interaction.followup.send(embed=embed, ephemeral=True)
 
