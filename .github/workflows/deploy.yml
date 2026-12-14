@@ -1,0 +1,53 @@
+name: Publicar na VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: producao
+  cancel-in-progress: false
+
+permissions:
+  contents: none
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Atualizar o servidor
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          PRIMARY_GUILD_ID: ${{ secrets.PRIMARY_GUILD_ID }}
+          SYNC_COMMANDS_ON_STARTUP: ${{ secrets.SYNC_COMMANDS_ON_STARTUP }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LOG_LEVEL: ${{ secrets.LOG_LEVEL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SSH_KEY}" ]; then
+            echo "Secret VPS_SSH_KEY ausente" >&2
+            exit 1
+          fi
+          if [ -z "${DISCORD_TOKEN}" ]; then
+            echo "Secret DISCORD_TOKEN ausente" >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s' "$SSH_KEY" | tr -d '\r\n' | base64 -d > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' '77.216.228.220 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHRsWGP/AkML6dYUwtdqbEBPrWO8Sj2+5aZpseIs11Do' >> ~/.ssh/known_hosts
+          umask 077
+          envfile=$(mktemp)
+          {
+            printf 'DISCORD_TOKEN=%s\n' "$DISCORD_TOKEN"
+            printf 'PRIMARY_GUILD_ID=%s\n' "$PRIMARY_GUILD_ID"
+            printf 'SYNC_COMMANDS_ON_STARTUP=%s\n' "${SYNC_COMMANDS_ON_STARTUP:-true}"
+            printf 'DATABASE_URL=%s\n' "$DATABASE_URL"
+            printf 'DB_PATH=%s\n' "/app/data/bot.db"
+            printf 'LOG_LEVEL=%s\n' "${LOG_LEVEL:-INFO}"
+          } > "$envfile"
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes root@77.216.228.220 deploy:novo-bot < "$envfile"
+          rm -f "$envfile"

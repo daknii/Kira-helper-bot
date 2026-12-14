@@ -19,8 +19,24 @@ from kira.db.db import Database
 from kira.db.shared_pg import SharedPostgres
 from kira.core.discord_helpers import DEFAULT_COLOR
 
+_LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+
+
+def resolve_log_level(raw_level: str | None) -> int:
+    """Converte LOG_LEVEL em nível do módulo logging (padrão: INFO)."""
+    if not raw_level:
+        return logging.INFO
+    return _LOG_LEVELS.get(raw_level.strip().upper(), logging.INFO)
+
+
 logging.basicConfig(
-    level=logging.INFO,
+    level=resolve_log_level(os.getenv("LOG_LEVEL")),
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
 )
 logger = logging.getLogger("kira_bot")
@@ -178,7 +194,7 @@ _FALSE_ENV_VALUES = frozenset({"0", "false", "no", "off"})
 def parse_sync_config(
     env: dict[str, str] | None = None,
 ) -> tuple[bool, int | None, bool, bool]:
-    """Lê SYNC_COMMANDS_ON_STARTUP e SYNC_GUILD_ID.
+    """Lê SYNC_COMMANDS_ON_STARTUP e SYNC_GUILD_ID (ou PRIMARY_GUILD_ID).
 
     Retorna (enabled, guild_id, invalid_enabled, invalid_guild_id).
     """
@@ -194,7 +210,9 @@ def parse_sync_config(
         enabled = False
         invalid_enabled = True
 
-    raw_guild = (source.get("SYNC_GUILD_ID") or "").strip()
+    raw_guild = (
+        source.get("SYNC_GUILD_ID") or source.get("PRIMARY_GUILD_ID") or ""
+    ).strip()
     if not raw_guild:
         return enabled, None, invalid_enabled, False
 
@@ -260,11 +278,12 @@ class KiraBot(commands.Bot):
         shared_dsn = (
             os.getenv("SHARED_DATABASE_URL") or os.getenv("DATABASE_URL") or ""
         ).strip()
+        self.db_path = Path((os.getenv("DB_PATH") or "").strip() or "bot.db")
         self.shared_pg: SharedPostgres | None = (
             SharedPostgres(shared_dsn) if shared_dsn else None
         )
         self.db: Database | SharedPostgres = (
-            self.shared_pg if self.shared_pg is not None else Database("bot.db")
+            self.shared_pg if self.shared_pg is not None else Database(self.db_path)
         )
         self.tree.on_error = handle_app_command_error
 
@@ -273,9 +292,8 @@ class KiraBot(commands.Bot):
         if self.shared_pg is not None:
             await self.shared_pg.connect()
             logger.info("PostgreSQL conectado e schema da Kira verificado com sucesso.")
-            local_sqlite_path = Path("bot.db")
-            if local_sqlite_path.exists():
-                legacy_db = Database(local_sqlite_path)
+            if self.db_path.exists():
+                legacy_db = Database(self.db_path)
                 await legacy_db.init_db()
                 try:
                     p_cnt, x_cnt, b_cnt, gc_cnt, w_cnt = (
@@ -333,6 +351,7 @@ class KiraBot(commands.Bot):
 
 def main() -> None:
     load_dotenv()
+    logging.getLogger().setLevel(resolve_log_level(os.getenv("LOG_LEVEL")))
     token = os.getenv("DISCORD_TOKEN")
     if not token:
         raise RuntimeError(

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -11,6 +13,7 @@ from main import (
     KiraBot,
     handle_app_command_error,
     parse_sync_config,
+    resolve_log_level,
     sync_command_tree,
 )
 
@@ -206,6 +209,33 @@ class TestCommandTreeSyncConfig(unittest.IsolatedAsyncioTestCase):
             parse_sync_config({"SYNC_GUILD_ID": "-42"}),
             (True, None, False, True),
         )
+        self.assertEqual(
+            parse_sync_config({"PRIMARY_GUILD_ID": "987654321"}),
+            (True, 987654321, False, False),
+        )
+        self.assertEqual(
+            parse_sync_config(
+                {"SYNC_GUILD_ID": "111", "PRIMARY_GUILD_ID": "222"}
+            ),
+            (True, 111, False, False),
+        )
+
+    def test_resolve_log_level_and_db_path(self) -> None:
+        self.assertEqual(resolve_log_level(None), logging.INFO)
+        self.assertEqual(resolve_log_level(""), logging.INFO)
+        self.assertEqual(resolve_log_level("debug"), logging.DEBUG)
+        self.assertEqual(resolve_log_level("WARNING"), logging.WARNING)
+        self.assertEqual(resolve_log_level("ERROR"), logging.ERROR)
+        self.assertEqual(resolve_log_level("invalid"), logging.INFO)
+
+        with patch.dict(
+            "os.environ",
+            {"DB_PATH": "/app/data/bot.db", "DATABASE_URL": "", "SHARED_DATABASE_URL": ""},
+            clear=False,
+        ):
+            bot = KiraBot()
+            self.assertEqual(bot.db_path, Path("/app/data/bot.db"))
+            self.assertEqual(bot.db.db_path, Path("/app/data/bot.db"))
 
     async def test_invalid_sync_enabled_value_logs_warning_and_skips_sync(self) -> None:
         tree = SimpleNamespace(

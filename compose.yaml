@@ -1,0 +1,13 @@
+name: novo-bot
+
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - dados:/app/data
+
+volumes:
+  dados:
