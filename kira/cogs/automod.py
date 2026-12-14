@@ -264,6 +264,7 @@ class AutoMod(commands.Cog):
         escalonamento_warns: bool | None = None,
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
         if any(v is not None for v in (anti_convite, anti_flood, escalonamento_warns)):
             config = await self.bot.db.update_automod_config(
@@ -291,7 +292,7 @@ class AutoMod(commands.Cog):
             color=DEFAULT_COLOR,
         )
         embed.set_footer(text=interaction.guild.name.lower())
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 async def setup(bot: KiraBot) -> None:

@@ -125,15 +125,15 @@ class Moderation(commands.Cog):
         assert interaction.guild is not None
         assert isinstance(interaction.user, discord.Member)
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if not await self._has_permission(interaction, "moderate_members"):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed("você não tem permissão para advertir membros."),
                 ephemeral=True,
             )
             return
 
         targets = deduplicate_members([membro, membro_2, membro_3, membro_4, membro_5])
-        await interaction.response.defer(ephemeral=True, thinking=True)
 
         config = await self.bot.db.get_guild_config(interaction.guild.id)
         escalation_enabled = bool(config and config["warn_escalation_enabled"])
@@ -322,8 +322,9 @@ class Moderation(commands.Cog):
     ) -> None:
         assert interaction.guild is not None
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if not await self._has_permission(interaction, "moderate_members"):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed("você não tem permissão para consultar advertências."),
                 ephemeral=True,
             )
@@ -331,7 +332,7 @@ class Moderation(commands.Cog):
 
         rows = await self.bot.db.get_warns(interaction.guild.id, membro.id)
         if not rows:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     title=f"advertências · {membro.display_name.lower()}",
                     description="nenhuma advertência registrada.",
@@ -363,7 +364,7 @@ class Moderation(commands.Cog):
             color=DEFAULT_COLOR,
         )
         embed.set_footer(text=f"total · {len(rows)} advertência(s)")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="unwarn",
@@ -378,8 +379,9 @@ class Moderation(commands.Cog):
     ) -> None:
         assert interaction.guild is not None
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if not await self._has_permission(interaction, "moderate_members"):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed("você não tem permissão para remover advertências."),
                 ephemeral=True,
             )
@@ -387,13 +389,13 @@ class Moderation(commands.Cog):
 
         removed = await self.bot.db.delete_warn(interaction.guild.id, id_warn)
         if removed is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed(f"advertência `#{id_warn}` não encontrada neste servidor."),
                 ephemeral=True,
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 title="advertência removida",
                 description="\n".join(
@@ -442,8 +444,9 @@ class Moderation(commands.Cog):
         assert interaction.guild is not None
         assert isinstance(interaction.user, discord.Member)
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if not await self._has_permission(interaction, "moderate_members"):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed("você não tem permissão para aplicar timeout."),
                 ephemeral=True,
             )
@@ -451,13 +454,11 @@ class Moderation(commands.Cog):
 
         hierarchy_error = self._check_hierarchy(interaction.guild, interaction.user, membro)
         if hierarchy_error:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed(hierarchy_error),
                 ephemeral=True,
             )
             return
-
-        await interaction.response.defer(ephemeral=True, thinking=True)
 
         until = datetime.now(timezone.utc) + timedelta(minutes=minutos)
         try:
@@ -536,15 +537,15 @@ class Moderation(commands.Cog):
         assert interaction.guild is not None
         assert isinstance(interaction.user, discord.Member)
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if not await self._has_permission(interaction, "kick_members"):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed("você não tem permissão para expulsar membros."),
                 ephemeral=True,
             )
             return
 
         targets = deduplicate_members([membro, membro_2, membro_3, membro_4, membro_5])
-        await interaction.response.defer(ephemeral=True, thinking=True)
 
         succeeded: list[discord.Member] = []
         failed: list[tuple[discord.Member, str]] = []
@@ -659,15 +660,15 @@ class Moderation(commands.Cog):
         assert interaction.guild is not None
         assert isinstance(interaction.user, discord.Member)
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if not await self._has_permission(interaction, "ban_members"):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed("você não tem permissão para banir membros."),
                 ephemeral=True,
             )
             return
 
         targets = deduplicate_members([membro, membro_2, membro_3, membro_4, membro_5])
-        await interaction.response.defer(ephemeral=True, thinking=True)
 
         succeeded: list[discord.Member] = []
         failed: list[tuple[discord.Member, str]] = []
@@ -775,13 +776,6 @@ class Moderation(commands.Cog):
     ) -> None:
         assert interaction.guild is not None
 
-        if not await self._has_permission(interaction, "manage_messages"):
-            await interaction.response.send_message(
-                embed=self._error_embed("você não tem permissão para limpar mensagens."),
-                ephemeral=True,
-            )
-            return
-
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel):
             await interaction.response.send_message(
@@ -791,6 +785,12 @@ class Moderation(commands.Cog):
             return
 
         await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await self._has_permission(interaction, "manage_messages"):
+            await interaction.followup.send(
+                embed=self._error_embed("você não tem permissão para limpar mensagens."),
+                ephemeral=True,
+            )
+            return
 
         try:
             deleted = await channel.purge(limit=quantidade)
@@ -838,13 +838,6 @@ class Moderation(commands.Cog):
         motivo: app_commands.Range[str, 1, 300] = "sem motivo informado",
     ) -> None:
         assert interaction.guild is not None
-        if not await self._has_permission(interaction, "manage_channels"):
-            await interaction.response.send_message(
-                embed=self._error_embed("você não tem permissão para trancar canais."),
-                ephemeral=True,
-            )
-            return
-
         target_channel = canal or interaction.channel
         if not isinstance(target_channel, discord.TextChannel):
             await interaction.response.send_message(
@@ -853,9 +846,17 @@ class Moderation(commands.Cog):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await self._has_permission(interaction, "manage_channels"):
+            await interaction.followup.send(
+                embed=self._error_embed("você não tem permissão para trancar canais."),
+                ephemeral=True,
+            )
+            return
+
         overwrite = target_channel.overwrites_for(interaction.guild.default_role)
         if overwrite.send_messages is False:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed(f"{target_channel.mention} já está trancado."),
                 ephemeral=True,
             )
@@ -869,13 +870,13 @@ class Moderation(commands.Cog):
                 reason=f"{interaction.user}: {motivo}",
             )
         except (discord.Forbidden, discord.HTTPException):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed("não tenho permissão para alterar este canal."),
                 ephemeral=True,
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description=f"{target_channel.mention} trancado com sucesso.",
                 color=DEFAULT_COLOR,
@@ -919,13 +920,6 @@ class Moderation(commands.Cog):
         canal: discord.TextChannel | None = None,
     ) -> None:
         assert interaction.guild is not None
-        if not await self._has_permission(interaction, "manage_channels"):
-            await interaction.response.send_message(
-                embed=self._error_embed("você não tem permissão para destrancar canais."),
-                ephemeral=True,
-            )
-            return
-
         target_channel = canal or interaction.channel
         if not isinstance(target_channel, discord.TextChannel):
             await interaction.response.send_message(
@@ -934,9 +928,17 @@ class Moderation(commands.Cog):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await self._has_permission(interaction, "manage_channels"):
+            await interaction.followup.send(
+                embed=self._error_embed("você não tem permissão para destrancar canais."),
+                ephemeral=True,
+            )
+            return
+
         overwrite = target_channel.overwrites_for(interaction.guild.default_role)
         if overwrite.send_messages is not False:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed(f"{target_channel.mention} não está trancado."),
                 ephemeral=True,
             )
@@ -950,13 +952,13 @@ class Moderation(commands.Cog):
                 reason=f"destrancado por {interaction.user}",
             )
         except (discord.Forbidden, discord.HTTPException):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=self._error_embed("não tenho permissão para alterar este canal."),
                 ephemeral=True,
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description=f"{target_channel.mention} destrancado com sucesso.",
                 color=DEFAULT_COLOR,

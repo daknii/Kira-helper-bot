@@ -355,9 +355,14 @@ class Profile(commands.Cog):
     async def editar_perfil(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
         store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
-        profile_row = await store.get_user_profile(
-            interaction.guild.id, interaction.user.id
-        )
+        profile_row: Any = None
+        try:
+            profile_row = await asyncio.wait_for(
+                store.get_user_profile(interaction.guild.id, interaction.user.id),
+                timeout=1.8,
+            )
+        except TimeoutError:
+            profile_row = None
         modal = ProfileEditModal(
             self.bot,
             current_bio=str(profile_row["bio"]) if profile_row and profile_row["bio"] else "",
@@ -386,16 +391,6 @@ class Profile(commands.Cog):
         nome: app_commands.Range[str, 1, 24],
     ) -> None:
         assert interaction.guild is not None
-        if not await self._is_staff(interaction):
-            await interaction.response.send_message(
-                embed=discord.Embed(
-                    description="apenas administradores ou membros da staff podem conceder badges.",
-                    color=DEFAULT_COLOR,
-                ),
-                ephemeral=True,
-            )
-            return
-
         if membro.bot:
             await interaction.response.send_message(
                 embed=discord.Embed(
@@ -417,10 +412,21 @@ class Profile(commands.Cog):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await self._is_staff(interaction):
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    description="apenas administradores ou membros da staff podem conceder badges.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
         store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
         existing = await store.get_user_badges(interaction.guild.id, membro.id)
         if len(existing) >= MAX_BADGES_PER_USER:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description=f"{membro.mention} já atingiu o limite de `{MAX_BADGES_PER_USER}` badges.",
                     color=DEFAULT_COLOR,
@@ -436,7 +442,7 @@ class Profile(commands.Cog):
             interaction.user.id,
         )
         if not created:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description=f"{membro.mention} já possui a badge `{cleaned}`.",
                     color=DEFAULT_COLOR,
@@ -445,7 +451,7 @@ class Profile(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 title="badge concedida",
                 description="\n".join(
@@ -513,8 +519,9 @@ class Profile(commands.Cog):
         nome: str,
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if not await self._is_staff(interaction):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="apenas administradores ou membros da staff podem remover badges.",
                     color=DEFAULT_COLOR,
@@ -529,7 +536,7 @@ class Profile(commands.Cog):
             interaction.guild.id, membro.id, cleaned
         )
         if not removed:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description=f"badge `{cleaned}` não encontrada no perfil de {membro.mention}.",
                     color=DEFAULT_COLOR,
@@ -538,7 +545,7 @@ class Profile(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 title="badge removida",
                 description="\n".join(
@@ -588,6 +595,7 @@ class Profile(commands.Cog):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
         rows = await store.get_user_badges(interaction.guild.id, target.id)
         if not rows:
@@ -608,7 +616,7 @@ class Profile(commands.Cog):
             )
             embed.set_footer(text=f"total · {len(rows)} badge(s)")
 
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 async def setup(bot: KiraBot) -> None:

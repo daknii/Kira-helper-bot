@@ -237,6 +237,7 @@ class Leveling(commands.Cog):
             )
             return
 
+        await interaction.response.defer(thinking=True)
         store: Any = self._xp_store()
         row = await store.get_user_xp(interaction.guild.id, target.id)
         level = int(row["level"]) if row else 0
@@ -261,7 +262,7 @@ class Leveling(commands.Cog):
         )
         embed.set_thumbnail(url=target.display_avatar.url)
         embed.set_footer(text=interaction.guild.name.lower())
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(
         name="ranking",
@@ -270,17 +271,17 @@ class Leveling(commands.Cog):
     @app_commands.guild_only()
     async def ranking(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(thinking=True)
         store: Any = self._xp_store()
         rows = await store.get_xp_leaderboard(interaction.guild.id, limit=10)
 
         if not rows:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     title="ranking de xp",
                     description="ainda não há membros com xp registrado neste servidor.",
                     color=DEFAULT_COLOR,
                 ),
-                ephemeral=True,
             )
             return
 
@@ -309,7 +310,7 @@ class Leveling(commands.Cog):
             color=DEFAULT_COLOR,
         )
         embed.set_footer(text=footer_text)
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(
         name="dar-xp",
@@ -327,20 +328,21 @@ class Leveling(commands.Cog):
         quantidade: app_commands.Range[int, 1, 100000],
     ) -> None:
         assert interaction.guild is not None
-        if not await self._is_staff(interaction):
+        if membro.bot:
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    description="apenas administradores ou membros da staff podem conceder xp.",
+                    description="não é possível conceder xp para bots.",
                     color=DEFAULT_COLOR,
                 ),
                 ephemeral=True,
             )
             return
 
-        if membro.bot:
-            await interaction.response.send_message(
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await self._is_staff(interaction):
+            await interaction.followup.send(
                 embed=discord.Embed(
-                    description="não é possível conceder xp para bots.",
+                    description="apenas administradores ou membros da staff podem conceder xp.",
                     color=DEFAULT_COLOR,
                 ),
                 ephemeral=True,
@@ -381,7 +383,7 @@ class Leveling(commands.Cog):
             config = await self.bot.db.get_guild_config(interaction.guild.id)
             await self._notify_level_up(interaction.guild, membro, new_level, config)
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 title="xp concedido",
                 description="\n".join(
@@ -412,20 +414,21 @@ class Leveling(commands.Cog):
         quantidade: app_commands.Range[int, 1, 100000],
     ) -> None:
         assert interaction.guild is not None
-        if not await self._is_staff(interaction):
+        if membro.bot:
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    description="apenas administradores ou membros da staff podem remover xp.",
+                    description="não é possível remover xp de bots.",
                     color=DEFAULT_COLOR,
                 ),
                 ephemeral=True,
             )
             return
 
-        if membro.bot:
-            await interaction.response.send_message(
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await self._is_staff(interaction):
+            await interaction.followup.send(
                 embed=discord.Embed(
-                    description="não é possível remover xp de bots.",
+                    description="apenas administradores ou membros da staff podem remover xp.",
                     color=DEFAULT_COLOR,
                 ),
                 ephemeral=True,
@@ -438,7 +441,7 @@ class Leveling(commands.Cog):
         current_level = int(row["level"]) if row else 0
 
         if current_level == 0 and current_xp == 0:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description=f"{membro.mention} não possui xp para remover.",
                     color=DEFAULT_COLOR,
@@ -468,7 +471,7 @@ class Leveling(commands.Cog):
                 messages_delta=0,
             )
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 title="xp removido",
                 description="\n".join(
@@ -496,10 +499,11 @@ class Leveling(commands.Cog):
         membro: discord.Member,
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True, thinking=True)
         store: Any = self._xp_store()
         removed = await store.reset_user_xp(interaction.guild.id, membro.id)
         if not removed:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description=f"{membro.mention} não possui xp registrado.",
                     color=DEFAULT_COLOR,
@@ -508,7 +512,7 @@ class Leveling(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 title="xp resetado",
                 description=f"o xp e nível de {membro.mention} foram zerados.",

@@ -39,7 +39,8 @@ class TestBackupDbCommand(unittest.IsolatedAsyncioTestCase):
 
         await self._invoke_backup_db(cog, interaction)
 
-        interaction.response.send_message.assert_awaited_once()
+        interaction.response.defer.assert_awaited_once()
+        interaction.followup.send.assert_awaited_once()
         bot.db.create_verified_backup.assert_not_awaited()
 
     async def test_sends_valid_sqlite_snapshot_and_cleans_temp_dir(self) -> None:
@@ -188,7 +189,8 @@ class TestSyncCommand(unittest.IsolatedAsyncioTestCase):
 
         await self._invoke_sync(cog, interaction)
 
-        interaction.response.send_message.assert_awaited_once()
+        interaction.response.defer.assert_awaited_once()
+        interaction.followup.send.assert_awaited_once()
         tree.sync.assert_not_awaited()
 
     async def test_servidor_scope_syncs_only_current_guild_not_global(self) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import logging
 import unittest
 from pathlib import Path
@@ -9,6 +10,8 @@ from unittest.mock import AsyncMock, patch
 import discord
 from discord import app_commands
 
+from kira.cogs.leveling import Leveling
+from kira.cogs.profile import Profile, ProfileEditModal
 from main import (
     KiraBot,
     handle_app_command_error,
@@ -304,6 +307,173 @@ class TestCommandTreeSyncConfig(unittest.IsolatedAsyncioTestCase):
             result = await sync_command_tree(tree, {})  # type: ignore[arg-type]
         self.assertEqual(len(result), 1)
         tree.sync.assert_awaited_once_with()
+
+
+def _is_command_decorator(dec: ast.expr) -> bool:
+    return (
+        isinstance(dec, ast.Call)
+        and isinstance(dec.func, ast.Attribute)
+        and dec.func.attr == "command"
+    )
+
+
+def _is_interaction_response(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Await)
+        and isinstance(node.value, ast.Call)
+        and "interaction.response." in ast.unparse(node.value.func)
+    )
+
+
+def _find_awaits_before_response(
+    stmts: list[ast.stmt], responded: bool = False
+) -> tuple[list[tuple[int, str]], bool]:
+    issues: list[tuple[int, str]] = []
+    for stmt in stmts:
+        if responded:
+            break
+        if isinstance(stmt, ast.Expr) and _is_interaction_response(stmt.value):
+            responded = True
+            continue
+        if isinstance(stmt, ast.Return):
+            if stmt.value is not None:
+                for sub in ast.walk(stmt.value):
+                    if isinstance(sub, ast.Await) and not _is_interaction_response(sub):
+                        issues.append((stmt.lineno, ast.unparse(sub)))
+            return issues, True
+        if isinstance(stmt, ast.If):
+            for sub in ast.walk(stmt.test):
+                if isinstance(sub, ast.Await) and not _is_interaction_response(sub):
+                    issues.append((stmt.lineno, ast.unparse(sub)))
+            b_issues, b_term = _find_awaits_before_response(stmt.body, responded)
+            e_issues, e_term = _find_awaits_before_response(stmt.orelse, responded)
+            issues.extend(b_issues)
+            issues.extend(e_issues)
+            if b_term and e_term:
+                responded = True
+            continue
+        if isinstance(stmt, ast.Try):
+            b_issues, b_term = _find_awaits_before_response(stmt.body, responded)
+            issues.extend(b_issues)
+            for handler in stmt.handlers:
+                h_issues, _ = _find_awaits_before_response(handler.body, responded)
+                issues.extend(h_issues)
+            if stmt.orelse:
+                o_issues, _ = _find_awaits_before_response(
+                    stmt.orelse, responded or b_term
+                )
+                issues.extend(o_issues)
+            if b_term:
+                responded = True
+            continue
+        stmt_responded = False
+        for sub in ast.walk(stmt):
+            if isinstance(sub, ast.Await):
+                if _is_interaction_response(sub):
+                    stmt_responded = True
+                else:
+                    issues.append((stmt.lineno, ast.unparse(sub)))
+        if stmt_responded:
+            responded = True
+    return issues, responded
+
+
+class TestSlashCommandDeferral(unittest.IsolatedAsyncioTestCase):
+    async def test_editar_perfil_opens_modal_with_empty_defaults_on_db_timeout(
+        self,
+    ) -> None:
+        async def _slow_profile(_guild_id: int, _user_id: int):
+            raise TimeoutError()
+
+        bot = SimpleNamespace(
+            shared_pg=SimpleNamespace(get_user_profile=AsyncMock(side_effect=_slow_profile)),
+            db=SimpleNamespace(),
+        )
+        cog = Profile(bot)  # type: ignore[arg-type]
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=10, name="GuildA"),
+            user=SimpleNamespace(id=20),
+            response=SimpleNamespace(send_modal=AsyncMock()),
+        )
+
+        await cog.editar_perfil.callback(cog, interaction)  # type: ignore[arg-type]
+
+        interaction.response.send_modal.assert_awaited_once()
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, ProfileEditModal)
+        self.assertEqual(modal.bio_input.default, "")
+        self.assertEqual(modal.color_input.default, "")
+        self.assertEqual(modal.banner_input.default, "")
+
+    async def test_xp_command_defers_before_db_access(self) -> None:
+        order: list[str] = []
+
+        async def _get_xp(_guild_id: int, _user_id: int):
+            order.append("get_user_xp")
+            return {"level": 3, "xp": 120, "messages": 15}
+
+        async def _get_rank(_guild_id: int, _user_id: int):
+            order.append("get_user_rank")
+            return 2
+
+        bot = SimpleNamespace(
+            shared_pg=None,
+            db=SimpleNamespace(
+                get_user_xp=AsyncMock(side_effect=_get_xp),
+                get_user_rank=AsyncMock(side_effect=_get_rank),
+            ),
+        )
+        cog = Leveling(bot)  # type: ignore[arg-type]
+        member = discord.Member.__new__(discord.Member)
+        target = SimpleNamespace(
+            id=55,
+            display_name="KiraTester",
+            display_avatar=SimpleNamespace(url="https://example.com/avatar.png"),
+        )
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=10, name="GuildA"),
+            user=member,
+            response=SimpleNamespace(
+                defer=AsyncMock(side_effect=lambda **_kw: order.append("defer")),
+                send_message=AsyncMock(),
+            ),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+
+        with patch("kira.cogs.leveling.isinstance", return_value=True):
+            await cog.xp.callback(cog, interaction, target)  # type: ignore[arg-type]
+
+        self.assertEqual(order, ["defer", "get_user_xp", "get_user_rank"])
+        interaction.followup.send.assert_awaited_once()
+
+    def test_ast_all_slash_commands_defer_before_async_io(self) -> None:
+        cogs_dir = Path(__file__).resolve().parents[2] / "kira" / "cogs"
+        offenders: list[str] = []
+        saw_editar_perfil = False
+
+        for py_file in sorted(cogs_dir.glob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.AsyncFunctionDef):
+                    continue
+                if not any(_is_command_decorator(d) for d in node.decorator_list):
+                    continue
+                issues, _ = _find_awaits_before_response(node.body)
+                if (py_file.name, node.name) == ("profile.py", "editar_perfil"):
+                    saw_editar_perfil = True
+                    # Modal command cannot defer; must bound pre-modal lookup with asyncio.wait_for
+                    self.assertTrue(
+                        all("asyncio.wait_for" in expr for _, expr in issues),
+                        f"editar_perfil has unbounded await before send_modal: {issues}",
+                    )
+                    continue
+                for lineno, expr in issues:
+                    offenders.append(
+                        f"{py_file.name}:{lineno} {node.name} awaits before response/defer: {expr}"
+                    )
+
+        self.assertTrue(saw_editar_perfil)
+        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":

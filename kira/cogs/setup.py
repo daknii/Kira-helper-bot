@@ -206,6 +206,7 @@ class Setup(commands.Cog):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         staff_role_ids: list[int] | None = None
         if provided_roles:
             current_roles = await self.bot.db.get_staff_roles(interaction.guild.id)
@@ -274,7 +275,7 @@ class Setup(commands.Cog):
         )
         embed.set_footer(text=interaction.guild.name.lower())
 
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="configurar-patentes",
@@ -341,6 +342,7 @@ class Setup(commands.Cog):
                 return
             updates[key] = role.id
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if updates:
             saved = await self.bot.db.upsert_rank_roles(interaction.guild.id, updates)
             title = "patentes configuradas"
@@ -360,7 +362,7 @@ class Setup(commands.Cog):
             color=DEFAULT_COLOR,
         )
         embed.set_footer(text=interaction.guild.name.lower())
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="add-staff",
@@ -386,6 +388,7 @@ class Setup(commands.Cog):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         roles = await self.bot.db.add_staff_role(interaction.guild.id, cargo.id)
         staff_text = " ".join(f"<@&{role_id}>" for role_id in roles)
 
@@ -400,7 +403,7 @@ class Setup(commands.Cog):
             color=DEFAULT_COLOR,
         )
         embed.set_footer(text=interaction.guild.name.lower())
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="remove-staff",
@@ -416,6 +419,7 @@ class Setup(commands.Cog):
     ) -> None:
         assert interaction.guild is not None
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         removed, roles = await self.bot.db.remove_staff_role(
             interaction.guild.id, cargo.id
         )
@@ -443,7 +447,7 @@ class Setup(commands.Cog):
             )
         embed.set_footer(text=interaction.guild.name.lower())
 
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="setup-regras",
@@ -506,10 +510,11 @@ class Setup(commands.Cog):
             text="ao permanecer no servidor, você concorda com todas as regras acima."
         )
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             await interaction.channel.send(embed=embed)
         except (discord.Forbidden, discord.HTTPException):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="não foi possível enviar as regras neste canal. verifique as permissões do bot.",
                     color=DEFAULT_COLOR,
@@ -518,7 +523,7 @@ class Setup(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description="painel de regras enviado neste canal.",
                 color=DEFAULT_COLOR,
@@ -545,6 +550,7 @@ class Setup(commands.Cog):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await self.bot.db.upsert_guild_config(
             interaction.guild.id,
             canal_armadilha=channel.id,
@@ -564,7 +570,7 @@ class Setup(commands.Cog):
         try:
             await channel.send(embed=warning_embed)
         except (discord.Forbidden, discord.HTTPException):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description=(
                         f"{channel.mention} foi salvo como canal armadilha, mas não foi possível "
@@ -576,7 +582,7 @@ class Setup(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description=(
                     f"{channel.mention} configurado como **canal armadilha**.\n"
@@ -595,9 +601,10 @@ class Setup(commands.Cog):
     @app_commands.guild_only()
     async def desativar_armadilha(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True, thinking=True)
         config = await self.bot.db.get_guild_config(interaction.guild.id)
         if not config or not config["canal_armadilha"]:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="nenhum canal armadilha está ativo no momento.",
                     color=DEFAULT_COLOR,
@@ -608,7 +615,7 @@ class Setup(commands.Cog):
 
         previous_id = config["canal_armadilha"]
         await self.bot.db.clear_trap_channel(interaction.guild.id)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description=f"canal armadilha (<#{previous_id}>) desativado.",
                 color=DEFAULT_COLOR,
@@ -630,8 +637,9 @@ class Setup(commands.Cog):
         description="exporta um backup do banco de dados SQLite na sua DM (apenas dono do bot).",
     )
     async def backup_db(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if not await self.bot.is_owner(interaction.user):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="acesso negado. apenas o dono da aplicação pode usar este comando.",
                     color=DEFAULT_COLOR,
@@ -639,8 +647,6 @@ class Setup(commands.Cog):
                 ephemeral=True,
             )
             return
-
-        await interaction.response.defer(ephemeral=True)
 
         if getattr(self.bot.db, "dialect", "sqlite") == "postgres":
             await interaction.followup.send(
@@ -754,16 +760,6 @@ class Setup(commands.Cog):
         interaction: discord.Interaction,
         escopo: app_commands.Choice[str] | None = None,
     ) -> None:
-        if not await self.bot.is_owner(interaction.user):
-            await interaction.response.send_message(
-                embed=discord.Embed(
-                    description="acesso negado. apenas o dono da aplicação pode usar este comando.",
-                    color=DEFAULT_COLOR,
-                ),
-                ephemeral=True,
-            )
-            return
-
         scope = escopo.value if escopo is not None else "servidor"
         if scope == "servidor" and interaction.guild is None:
             await interaction.response.send_message(
@@ -775,7 +771,16 @@ class Setup(commands.Cog):
             )
             return
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await self.bot.is_owner(interaction.user):
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    description="acesso negado. apenas o dono da aplicação pode usar este comando.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
 
         if scope == "servidor":
             assert interaction.guild is not None

@@ -1079,10 +1079,11 @@ class Tickets(commands.Cog):
         )
         panel_embed.set_footer(text=f"{guild_name} · atendimento privado")
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             await interaction.channel.send(embed=panel_embed, view=TicketOpenView())
         except (discord.Forbidden, discord.HTTPException):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="não foi possível enviar o painel neste canal. verifique as permissões do bot.",
                     color=DEFAULT_COLOR,
@@ -1091,7 +1092,7 @@ class Tickets(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description="painel de tickets enviado neste canal.",
                 color=DEFAULT_COLOR,
@@ -1150,6 +1151,7 @@ class Tickets(commands.Cog):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await self.bot.db.set_division_roles(
             interaction.guild.id,
             cargo_recrutados=cargo_recrutados.id,
@@ -1181,7 +1183,7 @@ class Tickets(commands.Cog):
                 view=DivisionTicketOpenView(),
             )
         except (discord.Forbidden, discord.HTTPException):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="não foi possível enviar o painel neste canal. verifique as permissões do bot.",
                     color=DEFAULT_COLOR,
@@ -1197,7 +1199,7 @@ class Tickets(commands.Cog):
             f"samurai · {cargo_samurai.mention}",
         ]
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description="\n".join(summary_lines),
                 color=DEFAULT_COLOR,
