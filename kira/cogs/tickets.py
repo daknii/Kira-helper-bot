@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, cast
@@ -15,6 +16,8 @@ from kira.core.discord_helpers import DEFAULT_COLOR, is_staff_member, send_log
 if TYPE_CHECKING:
     from main import KiraBot
 
+logger = logging.getLogger("kira_bot.tickets")
+
 TOPIC_USER_RE = re.compile(r"user_id:(\d+)")
 TOPIC_DIVISION_RE = re.compile(r"divisao:(aprendiz|samurai)")
 CHANNEL_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -23,6 +26,31 @@ _closing_channels: set[int] = set()
 _opening_tickets: set[tuple[int, int]] = set()
 _opening_division_tickets: set[tuple[int, int]] = set()
 _evaluating_channels: set[int] = set()
+
+
+class _SafeTicketView(discord.ui.View):
+    """Base persistente com tratamento fail-safe de erros para botões de ticket."""
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[discord.ui.View],
+    ) -> None:
+        logger.exception(
+            "Erro inesperado na view %s (item=%s)", type(self).__name__, item, exc_info=error
+        )
+        embed = discord.Embed(
+            description="ocorreu um erro interno ao processar esta ação. tente novamente.",
+            color=DEFAULT_COLOR,
+        )
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            else:
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+        except Exception:
+            pass
 
 
 def _sanitize_username(username: str, fallback_id: int) -> str:
@@ -106,23 +134,6 @@ async def _close_ticket_channel(interaction: discord.Interaction) -> None:
         )
         return
 
-    bot = cast("KiraBot", interaction.client)
-    member = interaction.user
-    allowed = member.id == owner_id
-    if not allowed:
-        allowed = await is_staff_member(
-            bot.db, guild, member, native_perm="manage_channels"
-        )
-    if not allowed:
-        await interaction.response.send_message(
-            embed=discord.Embed(
-                description="só quem abriu o ticket ou a staff pode fechá-lo.",
-                color=DEFAULT_COLOR,
-            ),
-            ephemeral=True,
-        )
-        return
-
     if channel.id in _closing_channels:
         await interaction.response.send_message(
             embed=discord.Embed(
@@ -133,9 +144,38 @@ async def _close_ticket_channel(interaction: discord.Interaction) -> None:
         )
         return
 
+    await interaction.response.defer()
+
+    bot = cast("KiraBot", interaction.client)
+    member = interaction.user
+    allowed = member.id == owner_id
+    if not allowed:
+        allowed = await is_staff_member(
+            bot.db, guild, member, native_perm="manage_channels"
+        )
+    if not allowed:
+        await interaction.followup.send(
+            embed=discord.Embed(
+                description="só quem abriu o ticket ou a staff pode fechá-lo.",
+                color=DEFAULT_COLOR,
+            ),
+            ephemeral=True,
+        )
+        return
+
+    if channel.id in _closing_channels:
+        await interaction.followup.send(
+            embed=discord.Embed(
+                description="este ticket já está sendo fechado.",
+                color=DEFAULT_COLOR,
+            ),
+            ephemeral=True,
+        )
+        return
+
     _closing_channels.add(channel.id)
     try:
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description="gerando transcript e fechando o ticket...",
                 color=DEFAULT_COLOR,
@@ -190,7 +230,7 @@ async def _close_ticket_channel(interaction: discord.Interaction) -> None:
         _closing_channels.discard(channel.id)
 
 
-class TicketCloseView(discord.ui.View):
+class TicketCloseView(_SafeTicketView):
     """View persistente exibida dentro de cada ticket aberto."""
 
     def __init__(self) -> None:
@@ -209,7 +249,7 @@ class TicketCloseView(discord.ui.View):
         await _close_ticket_channel(interaction)
 
 
-class DivisionTicketControlView(discord.ui.View):
+class DivisionTicketControlView(_SafeTicketView):
     """View persistente exibida dentro de cada canal de teste de divisão."""
 
     def __init__(self, *, evaluated: bool = False) -> None:
@@ -290,10 +330,22 @@ class DivisionTicketControlView(discord.ui.View):
             )
             return
 
+        if channel.id in _evaluating_channels:
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    description="este teste já está sendo processado.",
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+
         bot = cast("KiraBot", interaction.client)
         is_staff = await is_staff_member(bot.db, guild, evaluator)
         if not is_staff:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="apenas membros da staff podem avaliar este teste.",
                     color=DEFAULT_COLOR,
@@ -303,7 +355,7 @@ class DivisionTicketControlView(discord.ui.View):
             return
 
         if channel.id in _evaluating_channels:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="este teste já está sendo processado.",
                     color=DEFAULT_COLOR,
@@ -326,7 +378,7 @@ class DivisionTicketControlView(discord.ui.View):
 
             if approved:
                 if target is None:
-                    await interaction.response.send_message(
+                    await interaction.followup.send(
                         embed=discord.Embed(
                             description="o membro não está mais no servidor para receber o cargo.",
                             color=DEFAULT_COLOR,
@@ -343,7 +395,7 @@ class DivisionTicketControlView(discord.ui.View):
                     old_role_id = config["cargo_aprendiz"] if config else None
 
                 if not new_role_id:
-                    await interaction.response.send_message(
+                    await interaction.followup.send(
                         embed=discord.Embed(
                             description=(
                                 f"o cargo de **{division_label}** não está configurado. "
@@ -357,7 +409,7 @@ class DivisionTicketControlView(discord.ui.View):
 
                 new_role = guild.get_role(new_role_id)
                 if new_role is None:
-                    await interaction.response.send_message(
+                    await interaction.followup.send(
                         embed=discord.Embed(
                             description=(
                                 f"o cargo de **{division_label}** configurado não foi encontrado no servidor. "
@@ -375,7 +427,7 @@ class DivisionTicketControlView(discord.ui.View):
                     or not bot_member.guild_permissions.manage_roles
                     or bot_member.top_role <= new_role
                 ):
-                    await interaction.response.send_message(
+                    await interaction.followup.send(
                         embed=discord.Embed(
                             description=(
                                 f"não tenho permissão para atribuir {new_role.mention}. "
@@ -404,7 +456,7 @@ class DivisionTicketControlView(discord.ui.View):
                                 reason=f"promovido para {division_label} por {evaluator}",
                             )
                 except (discord.Forbidden, discord.HTTPException):
-                    await interaction.response.send_message(
+                    await interaction.followup.send(
                         embed=discord.Embed(
                             description=f"falha ao atribuir o cargo {new_role.mention}. verifique as permissões do bot.",
                             color=DEFAULT_COLOR,
@@ -450,7 +502,7 @@ class DivisionTicketControlView(discord.ui.View):
                 status_text = "reprovado"
                 role_line = None
 
-            await interaction.response.send_message(embed=result_embed)
+            await interaction.followup.send(embed=result_embed)
 
             if interaction.message is not None:
                 try:
@@ -479,7 +531,7 @@ class DivisionTicketControlView(discord.ui.View):
             _evaluating_channels.discard(channel.id)
 
 
-class TicketOpenView(discord.ui.View):
+class TicketOpenView(_SafeTicketView):
     """View persistente do painel principal de atendimento."""
 
     def __init__(self) -> None:
@@ -684,7 +736,7 @@ class TicketOpenView(discord.ui.View):
         )
 
 
-class DivisionTicketOpenView(discord.ui.View):
+class DivisionTicketOpenView(_SafeTicketView):
     """View persistente do painel de testes de divisão (Aprendiz / Samurai)."""
 
     def __init__(self) -> None:

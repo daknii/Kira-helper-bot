@@ -112,10 +112,11 @@ class EmbedBuilderModal(discord.ui.Modal, title="criar embed"):
         if footer_text:
             custom_embed.set_footer(text=footer_text)
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             await interaction.channel.send(embed=custom_embed)
         except (discord.Forbidden, discord.HTTPException):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     description="não foi possível enviar o embed. confira a url da imagem e as permissões do bot neste canal.",
                     color=DEFAULT_COLOR,
@@ -124,13 +125,30 @@ class EmbedBuilderModal(discord.ui.Modal, title="criar embed"):
             )
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description="embed enviado neste canal.",
                 color=DEFAULT_COLOR,
             ),
             ephemeral=True,
         )
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+    ) -> None:
+        embed = discord.Embed(
+            description="ocorreu um erro interno ao enviar o embed. tente novamente.",
+            color=DEFAULT_COLOR,
+        )
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            else:
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+        except Exception:
+            pass
 
 
 class Setup(commands.Cog):

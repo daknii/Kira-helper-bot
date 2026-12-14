@@ -190,3 +190,21 @@ class TestSharedPostgresBridge(unittest.IsolatedAsyncioTestCase):
         sent_embed = interaction.followup.send.await_args.kwargs["embed"]
         self.assertIn("postgresql", sent_embed.description.lower())
 
+    async def test_connect_uses_neon_pooler_safe_options(self) -> None:
+        from unittest.mock import patch
+
+        pg = SharedPostgres("postgresql://fake-pooler.neon.tech/db")
+        fake_pool = MagicMock()
+        with (
+            patch("kira.db.shared_pg.asyncpg.create_pool", new=AsyncMock(return_value=fake_pool)) as create_pool,
+            patch.object(pg, "ensure_kira_schema", new=AsyncMock()),
+        ):
+            await pg.connect()
+
+        create_pool.assert_awaited_once()
+        kwargs = create_pool.await_args.kwargs
+        self.assertEqual(kwargs["min_size"], 0)
+        self.assertEqual(kwargs["statement_cache_size"], 0)
+        self.assertEqual(kwargs["max_inactive_connection_lifetime"], 240.0)
+
+

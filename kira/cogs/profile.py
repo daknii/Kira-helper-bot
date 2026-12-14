@@ -186,6 +186,7 @@ class ProfileEditModal(discord.ui.Modal, title="editar perfil"):
 
         bio = " ".join(self.bio_input.value.strip().split())
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         store: Any = getattr(self.bot, "shared_pg", None) or self.bot.db
         await store.upsert_user_profile(
             interaction.guild.id,
@@ -206,7 +207,24 @@ class ProfileEditModal(discord.ui.Modal, title="editar perfil"):
             color=DEFAULT_COLOR,
         )
         embed.set_footer(text="use /perfil para visualizar seu card")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+    ) -> None:
+        embed = discord.Embed(
+            description="ocorreu um erro interno ao salvar seu perfil. tente novamente.",
+            color=DEFAULT_COLOR,
+        )
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            else:
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+        except Exception:
+            pass
 
 
 class Profile(commands.Cog):
