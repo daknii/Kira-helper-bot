@@ -11,15 +11,15 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.leveling import xp_for_next_level
-from database.db import Database
-from utils.discord_helpers import (
+from kira.cogs.leveling import xp_for_next_level
+from kira.db.db import Database
+from kira.core.discord_helpers import (
     DEFAULT_COLOR,
     is_staff_member,
     normalize_hex_color as _normalize_hex,
     send_log,
 )
-from utils.profile_card import (
+from kira.ui.cards.profile_card import (
     ProfileCardData,
     create_safe_http_session,
     fetch_image_bytes,

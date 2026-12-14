@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import discord
 
 if TYPE_CHECKING:
-    from database.db import Database
+    from kira.db.db import Database
 
 DEFAULT_COLOR = 0x2B2D31
 HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")

@@ -8,7 +8,7 @@ from typing import Any
 
 import aiohttp
 
-from utils.profile_card import (
+from kira.ui.cards.profile_card import (
     MAX_REDIRECTS,
     SafeResolver,
     UnsafeURLError,

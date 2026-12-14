@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils.discord_helpers import DEFAULT_COLOR, parse_hex_color
+from kira.core.discord_helpers import DEFAULT_COLOR, parse_hex_color
 
 if TYPE_CHECKING:
     from main import KiraBot

@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
-from cogs.leveling import Leveling
-from database.db import Database
-from database.shared_pg import SharedPostgres
+from kira.cogs.leveling import Leveling
+from kira.db.db import Database
+from kira.db.shared_pg import SharedPostgres
 
 
 class TestSharedPostgresBridge(unittest.IsolatedAsyncioTestCase):

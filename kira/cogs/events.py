@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import discord
 from discord.ext import commands
 
-from utils.discord_helpers import (
+from kira.core.discord_helpers import (
     DEFAULT_COLOR,
     is_staff_member,
     send_log,

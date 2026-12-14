@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from database.db import Database
+from kira.db.db import Database
 
 
 def _table_info(db_path: Path, table: str) -> list[tuple]:
@@ -316,7 +316,7 @@ class TestDatabaseMigrations(unittest.IsolatedAsyncioTestCase):
             existing_backup.write_bytes(b"pre-existing-backup-sentinel")
 
             db = Database(db_path)
-            with patch("database.db.datetime") as mock_dt:
+            with patch("kira.db.db.datetime") as mock_dt:
                 mock_dt.now.return_value.strftime.return_value = fixed_ts
                 await db.init_db()
             await db.close()
@@ -339,7 +339,7 @@ class TestDatabaseMigrations(unittest.IsolatedAsyncioTestCase):
 
             db = Database(db_path)
             with patch(
-                "database.db.aiosqlite.Connection.backup",
+                "kira.db.db.aiosqlite.Connection.backup",
                 side_effect=OSError("simulated disk full"),
             ):
                 with self.assertRaises(OSError):
@@ -601,7 +601,7 @@ class TestOnlineVerifiedBackup(unittest.IsolatedAsyncioTestCase):
             await db.init_db()
             try:
                 with patch(
-                    "database.db.aiosqlite.Connection.backup",
+                    "kira.db.db.aiosqlite.Connection.backup",
                     side_effect=OSError("disk full"),
                 ):
                     with self.assertRaises(OSError):
@@ -748,7 +748,7 @@ class TestGuildConfigCache(unittest.IsolatedAsyncioTestCase):
         db = Database(":memory:", guild_config_cache_ttl=60.0, guild_config_cache_maxsize=2)
         await db.init_db()
         try:
-            with patch("database.db._monotonic", side_effect=lambda: now):
+            with patch("kira.db.db._monotonic", side_effect=lambda: now):
                 await db.upsert_guild_config(1, canal_logs=1)
                 await db.upsert_guild_config(2, canal_logs=2)
                 # Touch guild 1 so guild 2 becomes least recently used

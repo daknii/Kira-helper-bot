@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import discord
 
-from cogs.automod import AutoMod, FLOOD_MAX_MESSAGES
+from kira.cogs.automod import AutoMod, FLOOD_MAX_MESSAGES
 
 
 class _FakeMember(discord.Member):  # type: ignore[misc]
@@ -89,7 +89,7 @@ class TestAutoModBoundedBuckets(unittest.IsolatedAsyncioTestCase):
 
     async def test_prunes_expired_buckets_and_preserves_active_ones(self) -> None:
         now = 100.0
-        with patch("cogs.automod._monotonic", side_effect=lambda: now):
+        with patch("kira.cogs.automod._monotonic", side_effect=lambda: now):
             cog = AutoMod(self._make_bot(), max_buckets=10, prune_interval=10.0)  # type: ignore[arg-type]
             guild = self._make_guild()
             u1, u2, u3 = _FakeMember(1), _FakeMember(2), _FakeMember(3)
@@ -107,7 +107,7 @@ class TestAutoModBoundedBuckets(unittest.IsolatedAsyncioTestCase):
 
     async def test_flood_trigger_pops_bucket_completely(self) -> None:
         now = 200.0
-        with patch("cogs.automod._monotonic", side_effect=lambda: now):
+        with patch("kira.cogs.automod._monotonic", side_effect=lambda: now):
             cog = AutoMod(self._make_bot(), max_buckets=10, prune_interval=30.0)  # type: ignore[arg-type]
             guild = self._make_guild()
             u1 = _FakeMember(1)
@@ -127,7 +127,7 @@ class TestAutoModBoundedBuckets(unittest.IsolatedAsyncioTestCase):
 
     async def test_hard_cap_evicts_least_recently_active_bucket(self) -> None:
         now = 300.0
-        with patch("cogs.automod._monotonic", side_effect=lambda: now):
+        with patch("kira.cogs.automod._monotonic", side_effect=lambda: now):
             cog = AutoMod(self._make_bot(), max_buckets=2, prune_interval=60.0)  # type: ignore[arg-type]
             guild = self._make_guild()
             u1, u2, u3 = _FakeMember(1), _FakeMember(2), _FakeMember(3)

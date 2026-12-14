@@ -48,7 +48,7 @@ def _ensure_discord_stub() -> None:
 
 _ensure_discord_stub()
 
-from cogs.leveling import (  # noqa: E402
+from kira.cogs.leveling import (  # noqa: E402
     Leveling,
     XP_COOLDOWN_SECONDS,
     apply_xp_gain,
@@ -142,7 +142,7 @@ class TestLevelingBoundedCooldowns(unittest.IsolatedAsyncioTestCase):
 
     async def test_prunes_expired_cooldowns_while_enforcing_active_ones(self) -> None:
         now = 1000.0
-        with patch("cogs.leveling._monotonic", side_effect=lambda: now):
+        with patch("kira.cogs.leveling._monotonic", side_effect=lambda: now):
             bot = self._make_bot()
             cog = Leveling(bot, max_cooldowns=10, prune_interval=60.0)  # type: ignore[arg-type]
 
@@ -170,7 +170,7 @@ class TestLevelingBoundedCooldowns(unittest.IsolatedAsyncioTestCase):
 
     async def test_hard_cap_enforced_after_insertion(self) -> None:
         now = 2000.0
-        with patch("cogs.leveling._monotonic", side_effect=lambda: now):
+        with patch("kira.cogs.leveling._monotonic", side_effect=lambda: now):
             bot = self._make_bot()
             cog = Leveling(bot, max_cooldowns=2, prune_interval=120.0)  # type: ignore[arg-type]
 

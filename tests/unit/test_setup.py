@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, patch
 
 import discord
 
-from cogs.setup import Setup
-from database.db import Database
+from kira.cogs.setup import Setup
+from kira.db.db import Database
 
 
 class TestBackupDbCommand(unittest.IsolatedAsyncioTestCase):
@@ -67,7 +67,7 @@ class TestBackupDbCommand(unittest.IsolatedAsyncioTestCase):
             interaction = self._make_interaction(send_side_effect=capture_dm)
 
             try:
-                with patch("cogs.setup.tempfile.TemporaryDirectory", _TrackingTempDir):
+                with patch("kira.cogs.setup.tempfile.TemporaryDirectory", _TrackingTempDir):
                     await self._invoke_backup_db(cog, interaction)
             finally:
                 await db.close()
@@ -116,7 +116,7 @@ class TestBackupDbCommand(unittest.IsolatedAsyncioTestCase):
                     interaction = self._make_interaction(send_side_effect=exc)
 
                     try:
-                        with patch("cogs.setup.tempfile.TemporaryDirectory", _TrackingTempDir):
+                        with patch("kira.cogs.setup.tempfile.TemporaryDirectory", _TrackingTempDir):
                             await self._invoke_backup_db(cog, interaction)
                     finally:
                         await db.close()
@@ -147,7 +147,7 @@ class TestBackupDbCommand(unittest.IsolatedAsyncioTestCase):
 
             try:
                 with (
-                    patch("cogs.setup.tempfile.TemporaryDirectory", _TrackingTempDir),
+                    patch("kira.cogs.setup.tempfile.TemporaryDirectory", _TrackingTempDir),
                     patch.object(
                         db,
                         "create_verified_backup",

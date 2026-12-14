@@ -9,15 +9,15 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from cogs.tickets import (
+from kira.cogs.tickets import (
     DivisionTicketControlView,
     DivisionTicketOpenView,
     TicketCloseView,
     TicketOpenView,
 )
-from database.db import Database
-from database.shared_pg import SharedPostgres
-from utils.discord_helpers import DEFAULT_COLOR
+from kira.db.db import Database
+from kira.db.shared_pg import SharedPostgres
+from kira.core.discord_helpers import DEFAULT_COLOR
 
 logging.basicConfig(
     level=logging.INFO,
@@ -280,12 +280,12 @@ class KiraBot(commands.Bot):
             )
 
         # 2. Carrega todos os arquivos .py dentro de cogs/
-        cogs_dir = Path(__file__).parent / "cogs"
+        cogs_dir = Path(__file__).parent / "kira" / "cogs"
         if cogs_dir.exists():
             for file in sorted(cogs_dir.glob("*.py")):
                 if file.name.startswith("_"):
                     continue
-                extension = f"cogs.{file.stem}"
+                extension = f"kira.cogs.{file.stem}"
                 try:
                     await self.load_extension(extension)
                     logger.info("Cog carregado: %s", extension)

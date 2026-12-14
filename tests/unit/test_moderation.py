@@ -88,7 +88,7 @@ def _ensure_discord_runtime_attrs() -> None:
 
 _ensure_discord_runtime_attrs()
 
-from cogs.moderation import Moderation, deduplicate_members  # noqa: E402
+from kira.cogs.moderation import Moderation, deduplicate_members  # noqa: E402
 
 
 class _FakeMember(discord.Member):  # type: ignore[misc]

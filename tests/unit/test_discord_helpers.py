@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import discord
 
-from utils.discord_helpers import (
+from kira.core.discord_helpers import (
     DEFAULT_COLOR,
     is_staff_member,
     normalize_hex_color,
