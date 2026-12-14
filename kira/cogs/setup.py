@@ -624,6 +624,19 @@ class Setup(commands.Cog):
 
         await interaction.response.defer(ephemeral=True)
 
+        if getattr(self.bot.db, "dialect", "sqlite") == "postgres":
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    description=(
+                        "o backup local de sqlite não está disponível em modo postgresql. "
+                        "utilize os backups nativos do provedor (neon / supabase)."
+                    ),
+                    color=DEFAULT_COLOR,
+                ),
+                ephemeral=True,
+            )
+            return
+
         db_path = self.bot.db.db_path
         if self.bot.db.conn is None or (
             str(db_path) != ":memory:" and not db_path.exists()
