@@ -257,27 +257,44 @@ class KiraBot(commands.Bot):
         intents.message_content = True
 
         super().__init__(command_prefix="!", intents=intents)
-        self.db = Database("bot.db")
-        shared_dsn = (os.getenv("SHARED_DATABASE_URL") or "").strip()
+        shared_dsn = (
+            os.getenv("SHARED_DATABASE_URL") or os.getenv("DATABASE_URL") or ""
+        ).strip()
         self.shared_pg: SharedPostgres | None = (
             SharedPostgres(shared_dsn) if shared_dsn else None
+        )
+        self.db: Database | SharedPostgres = (
+            self.shared_pg if self.shared_pg is not None else Database("bot.db")
         )
         self.tree.on_error = handle_app_command_error
 
     async def setup_hook(self) -> None:
-        # 1. Inicializa o banco de dados SQLite (e PostgreSQL compartilhado se configurado)
-        await self.db.init_db()
-        logger.info("Banco de dados inicializado com sucesso.")
+        # 1. Inicializa PostgreSQL (com migração idempotente de bot.db local, se existir) ou SQLite
         if self.shared_pg is not None:
             await self.shared_pg.connect()
-            logger.info("PostgreSQL compartilhado com a Kurumi conectado com sucesso.")
-            p_cnt, x_cnt, b_cnt = await self.shared_pg.sync_from_local_sqlite(self.db)
-            logger.info(
-                "Sincronização inicial bot.db -> PostgreSQL concluída: %d perfil(is), %d xp, %d badge(s).",
-                p_cnt,
-                x_cnt,
-                b_cnt,
-            )
+            logger.info("PostgreSQL conectado e schema da Kira verificado com sucesso.")
+            local_sqlite_path = Path("bot.db")
+            if local_sqlite_path.exists():
+                legacy_db = Database(local_sqlite_path)
+                await legacy_db.init_db()
+                try:
+                    p_cnt, x_cnt, b_cnt, gc_cnt, w_cnt = (
+                        await self.shared_pg.sync_from_local_sqlite(legacy_db)
+                    )
+                    logger.info(
+                        "Sincronização inicial bot.db -> PostgreSQL concluída: %d perfil(is), %d xp, %d badge(s), %d guild_config(s), %d warn(s).",
+                        p_cnt,
+                        x_cnt,
+                        b_cnt,
+                        gc_cnt,
+                        w_cnt,
+                    )
+                finally:
+                    await legacy_db.close()
+        else:
+            assert isinstance(self.db, Database)
+            await self.db.init_db()
+            logger.info("Banco de dados SQLite inicializado com sucesso.")
 
         # 2. Carrega todos os arquivos .py dentro de cogs/
         cogs_dir = Path(__file__).parent / "kira" / "cogs"
@@ -309,7 +326,8 @@ class KiraBot(commands.Bot):
     async def close(self) -> None:
         if self.shared_pg is not None:
             await self.shared_pg.close()
-        await self.db.close()
+        if self.db is not self.shared_pg:
+            await self.db.close()
         await super().close()
 
 
